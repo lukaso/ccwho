@@ -1603,8 +1603,9 @@ class TestEnterOnABackgroundSessionGivesItAWindow(UiTest):
             await pilot.press("enter")
             await pilot.pause()
             await pilot.pause()
-            self.assertEqual(adapter.attached, ["claude attach "
-                                                "52bbbe00-ccf8-45fa-9cc8-8cda94980569"])
+            # the short id: given the full one, `claude attach` says
+            # "No job matching" about this very session
+            self.assertEqual(adapter.attached, ["claude attach 52bbbe00"])
             self.assertEqual(adapter.asked, [], "there is no window to focus yet")
 
     async def test_it_says_so(self):

@@ -167,7 +167,7 @@
    "project": "ccwho"
   },
   "color": true,
-  "expected": "8e7b  ccwho  \u001b[33mSTOPPED\u001b[0m\n\u001b[1m  Printer jams\u001b[0m\n  \u001b[2mrecap 2d old · 23 turns since\u001b[0m\n  It is paused. Continue?\n  \u001b[2mopened\u001b[0m    investigate the noise\n  \u001b[2myou said\u001b[0m  let's try 2-4\n  \u001b[2mprogress\u001b[0m\n    · read logs\n    · a very long thing that goes on a very long thing that goes on a very long thing that goes on a …\n  \u001b[2mit said\u001b[0m\n    Do you want me to continue?\n  \u001b[2mtty s017 · pid 4242 · webshop-72 · /Users/u/projects/webshop · 8e7b30bc-1111-4222-8333-abcdefabcdef\u001b[0m\n  \u001b[2mresume\u001b[0m    claude --resume 8e7b30bc-1111-4222-8333-abcdefabcdef"
+  "expected": "8e7b  ccwho  \u001b[32mSTOPPED\u001b[0m\n\u001b[1m  Printer jams\u001b[0m\n  \u001b[2mrecap 2d old · 23 turns since\u001b[0m\n  It is paused. Continue?\n  \u001b[2mopened\u001b[0m    investigate the noise\n  \u001b[2myou said\u001b[0m  let's try 2-4\n  \u001b[2mprogress\u001b[0m\n    · read logs\n    · a very long thing that goes on a very long thing that goes on a very long thing that goes on a …\n  \u001b[2mit said\u001b[0m\n    Do you want me to continue?\n  \u001b[2mtty s017 · pid 4242 · webshop-72 · /Users/u/projects/webshop · 8e7b30bc-1111-4222-8333-abcdefabcdef\u001b[0m\n  \u001b[2mresume\u001b[0m    claude --resume 8e7b30bc-1111-4222-8333-abcdefabcdef"
  },
  {
   "brief": {
@@ -375,7 +375,7 @@
    "project": "ccwho"
   },
   "color": true,
-  "expected": "9a9a  ccwho  \u001b[33mSTOPPED\u001b[0m\n  \u001b[2mnothing typed in this session yet\u001b[0m\n  \u001b[2m9a9a0000-1111-4222-8333-000000000000\u001b[0m\n  \u001b[2mresume\u001b[0m    claude --resume 9a9a0000-1111-4222-8333-000000000000"
+  "expected": "9a9a  ccwho  \u001b[32mSTOPPED\u001b[0m\n  \u001b[2mnothing typed in this session yet\u001b[0m\n  \u001b[2m9a9a0000-1111-4222-8333-000000000000\u001b[0m\n  \u001b[2mresume\u001b[0m    claude --resume 9a9a0000-1111-4222-8333-000000000000"
  },
  {
   "brief": {
@@ -577,7 +577,7 @@
    "project": "ccwho"
   },
   "color": true,
-  "expected": "8e7b  ccwho  \u001b[33mSTOPPED\u001b[0m\n\u001b[1m  日本語のタイトル\u001b[0m\n  \u001b[2m(no recap yet)\u001b[0m\n  \u001b[2mopened\u001b[0m    a very long thing that goes on a very long thing that goes on a very long thing that goes on a very…\n  \u001b[2myou said\u001b[0m  a very long thing that goes on a very long thing that goes on a very long thing that goes on a very…\n  \u001b[2mit said\u001b[0m\n    a very long thing that goes on a very long thing that goes on a very long thing that goes on a …\n  \u001b[2mtty s017 · pid 4242 · webshop-72 · /Users/u/projects/webshop · 8e7b30bc-1111-4222-8333-abcdefabcdef\u001b[0m\n  \u001b[2mresume\u001b[0m    claude --resume 8e7b30bc-1111-4222-8333-abcdefabcdef"
+  "expected": "8e7b  ccwho  \u001b[32mSTOPPED\u001b[0m\n\u001b[1m  日本語のタイトル\u001b[0m\n  \u001b[2m(no recap yet)\u001b[0m\n  \u001b[2mopened\u001b[0m    a very long thing that goes on a very long thing that goes on a very long thing that goes on a very…\n  \u001b[2myou said\u001b[0m  a very long thing that goes on a very long thing that goes on a very long thing that goes on a very…\n  \u001b[2mit said\u001b[0m\n    a very long thing that goes on a very long thing that goes on a very long thing that goes on a …\n  \u001b[2mtty s017 · pid 4242 · webshop-72 · /Users/u/projects/webshop · 8e7b30bc-1111-4222-8333-abcdefabcdef\u001b[0m\n  \u001b[2mresume\u001b[0m    claude --resume 8e7b30bc-1111-4222-8333-abcdefabcdef"
  },
  {
   "brief": {
@@ -779,7 +779,7 @@
    "project": "ccwho"
   },
   "color": true,
-  "expected": "8e7b  ccwho  \u001b[33mSTOPPED\u001b[0m\n\u001b[1m  t\u001b[0m\n  \u001b[2mrecap ? old · 1 turn since\u001b[0m\n  r\n  \u001b[2mpid 4242 · webshop-72 · /Users/u/projects/webshop · 8e7b30bc-1111-4222-8333-abcdefabcdef\u001b[0m\n  \u001b[2mresume\u001b[0m    claude --resume 8e7b30bc-1111-4222-8333-abcdefabcdef"
+  "expected": "8e7b  ccwho  \u001b[32mSTOPPED\u001b[0m\n\u001b[1m  t\u001b[0m\n  \u001b[2mrecap ? old · 1 turn since\u001b[0m\n  r\n  \u001b[2mpid 4242 · webshop-72 · /Users/u/projects/webshop · 8e7b30bc-1111-4222-8333-abcdefabcdef\u001b[0m\n  \u001b[2mresume\u001b[0m    claude --resume 8e7b30bc-1111-4222-8333-abcdefabcdef"
  },
  {
   "brief": {

@@ -629,7 +629,7 @@ class TestLabels(unittest.TestCase):
 
 class TestACopiedTagNamesTheAccount(unittest.TestCase):
     def test_the_brand_of_a_tag_is_no_part_of_the_id(self):
-        # "ant:c0b0" is what a row says: `ccwho accounts name ant:c0b0 work`
+        # "ant:c0b0" is what a row says: `ccwho usage name ant:c0b0 work`
         ids = ["login:a", "token:c0b0beef"]
         self.assertEqual(usage.resolve_id("ant:c0b0", ids), "token:c0b0beef")
         self.assertEqual(usage.resolve_id("c0b0", ids), "token:c0b0beef")      # control

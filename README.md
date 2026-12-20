@@ -1152,7 +1152,7 @@ So `ccwho` derives the state instead:
 
 | state | how it is decided | label |
 |---|---|---|
-| blocked | an unanswered `tool_use` in the transcript | NEEDS YOU |
+| blocked | an unanswered `tool_use` in the transcript, or a turn that ended on a call auto mode blocked (see below) | NEEDS YOU |
 | asks | an **ended** turn asked you, and you have not spoken since - even while the harness says busy. See [an ask stands until you speak](#an-ask-stands-until-you-speak) | ASKED YOU |
 | stuck | not asking you, not mid-turn, and a wait loop or stdin reader under it can never end | STUCK |
 | review | stopped, its turn ended, and you have not gone to it from the list since | FINISHED |
@@ -1164,6 +1164,17 @@ So `ccwho` derives the state instead:
 
 `waiting` with nothing pending is not a state of its own - it is decided the same
 way as any other non-busy session, by what is in flight.
+
+**A call auto mode blocked.** When a turn ends on a call that auto mode blocked, Claude
+Code shows "Run anyway? Auto mode blocked it" above the prompt (ctrl+x y, o or d). The
+harness status does not show it: it says busy while a background command runs. ccwho
+reads it from the transcript, and the row is in NEEDS YOU with the blocked call as its
+line. A prompt you type ends it, and so does "o" (run it once), which Claude Code
+records. What "y" and "d" record is not measured: after a "d", the row can stay in
+NEEDS YOU until your next prompt. A turn that a task or another session starts does not
+end the box, also when such turns fill more of the transcript than a scan reads: what
+an earlier scan found is kept in `~/.cache/ccwho/boxes.json`. A turn that makes another
+call after the blocked one has no box.
 
 **An API error.** Claude Code tries a few times, then writes the error in the model's
 place (`API Error: Can't reach the API server`, `Request timed out`, `Prompt is too

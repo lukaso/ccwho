@@ -77,6 +77,7 @@ def install_guards():
 _UNPIN = []
 REAL_VERDICTS_PATH = ccwho.verdicts_path
 REAL_ASKS_PATH = ccwho.asks_path
+REAL_BOXES_PATH = ccwho.boxes_path
 
 
 def pin_verdicts():
@@ -86,10 +87,12 @@ def pin_verdicts():
     tmp = tempfile.mkdtemp(prefix="ccwho-test-verdicts-")
     ccwho.verdicts_path = lambda: os.path.join(tmp, "readers.json")
     ccwho.asks_path = lambda: os.path.join(tmp, "asks.json")
+    ccwho.boxes_path = lambda: os.path.join(tmp, "boxes.json")
 
     def undo():
         ccwho.verdicts_path = REAL_VERDICTS_PATH
         ccwho.asks_path = REAL_ASKS_PATH
+        ccwho.boxes_path = REAL_BOXES_PATH
         shutil.rmtree(tmp, True)
     return undo
 
@@ -138,6 +141,7 @@ class MachinelessCollect(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp, True)
         testkit.patch(self, ccwho, "verdicts_path", lambda: os.path.join(tmp, "readers.json"))
         testkit.patch(self, ccwho, "asks_path", lambda: os.path.join(tmp, "asks.json"))
+        testkit.patch(self, ccwho, "boxes_path", lambda: os.path.join(tmp, "boxes.json"))
         # and the directory's lines are the person's own
         testkit.patch(self, ccwho, "directory_dir", lambda: os.path.join(tmp, "directory"))
         # the MCP servers this machine's claude is set up with
@@ -937,6 +941,142 @@ class TestBuildRow(unittest.TestCase):
         row = ccwho.build_row(self.SESSION, [], tail, mtime=0, now=1788177600.0)
         self.assertEqual(row["project"], "webshop")
         self.assertEqual(row["title"], "Slow page notes")
+
+
+class TestAutoModeBlockedCall(unittest.TestCase):
+    """From 2.1.353, a turn that ends on a call auto mode blocked leaves a "Run
+    anyway? Auto mode blocked it" box above the prompt (ctrl+x y/o/d), and the
+    session file says nothing of it: status "shell" while background commands
+    run (read as busy), waitingFor "". Records as nightly-checks wrote them,
+    2026-12-19: the denial is a tool_result with is_error, the turn ends with
+    text and stop_hook_summary/turn_duration, a peer's message starts a turn
+    that does not end the box, and "once" writes permission_retry."""
+
+    SESSION = {"sessionId": "s1", "cwd": "/Users/x/projects/webshop",
+               "status": "busy", "name": "nightly-checks", "startedAt": 1788000000000}
+    DENIED = ("Permission for this action was denied by the Claude Code auto mode "
+              "classifier. Reason: [Destructive or Unwanted Actions]. If you have other "
+              "tasks that don't depend on this action, continue working on those.")
+
+    @staticmethod
+    def _at(sec):
+        return "2026-08-31T12:%02d:%02d.000Z" % divmod(sec, 60)
+
+    def _call(self, sec, tid, desc):
+        return json.dumps({"type": "assistant", "timestamp": self._at(sec), "message": {
+            "content": [{"type": "tool_use", "id": tid, "name": "Bash",
+                         "input": {"command": "true", "description": desc}}]}})
+
+    def _result(self, sec, tid, text="ok", error=False):
+        rec = {"type": "user", "timestamp": self._at(sec), "message": {"content": [
+            {"type": "tool_result", "content": text, "is_error": error, "tool_use_id": tid}]}}
+        if not error:
+            rec["toolUseResult"] = {"stdout": text, "stderr": ""}
+        return json.dumps(rec)
+
+    def _say(self, sec, text):
+        return json.dumps({"type": "assistant", "timestamp": self._at(sec),
+                           "message": {"content": [{"type": "text", "text": text}]}})
+
+    def _end(self, sec):
+        return [json.dumps({"type": "system", "subtype": "stop_hook_summary",
+                            "timestamp": self._at(sec)}),
+                json.dumps({"type": "system", "subtype": "turn_duration",
+                            "timestamp": self._at(sec), "durationMs": 1000})]
+
+    def _prompt(self, sec, text, kind):
+        rec = {"type": "user", "timestamp": self._at(sec), "origin": {"kind": kind},
+               "message": {"role": "user", "content": text}}
+        if kind != "human":
+            rec.update(isMeta=True, promptSource="system")
+        return json.dumps(rec)
+
+    def _blocked_turn(self):
+        return [self._call(1, "deploy", "Deploy the Worker with the new name"),
+                self._result(2, "deploy", self.DENIED, error=True),
+                self._say(3, "What's left is to deploy the Worker, so that the builds work."),
+                *self._end(3)]
+
+    def _row(self, tail, status="busy", work=7):
+        return ccwho.build_row(dict(self.SESSION, status=status), [], tail, mtime=0,
+                               now=1788177600.0, work=work)
+
+    def test_a_turn_that_ended_on_a_blocked_call_needs_you(self):
+        row = self._row(self._blocked_turn())
+        self.assertEqual(row["attention"], "blocked")
+        self.assertEqual(row["doing"], "Bash: Deploy the Worker with the new name")
+
+    def test_also_with_nothing_running_under_it(self):
+        self.assertEqual(self._row(self._blocked_turn(), status="idle", work=0)["attention"],
+                         "blocked")
+
+    def test_a_call_after_the_blocked_one_in_its_turn_ends_it(self):   # control
+        tail = self._blocked_turn()[:2] + [self._call(4, "probe", "Probe the cache"),
+                                           self._result(5, "probe"), self._say(6, "Done."),
+                                           *self._end(6)]
+        row = self._row(tail)
+        self.assertEqual(row["attention"], "running")
+        self.assertEqual(row["doing"], "Bash: Probe the cache")
+
+    def test_a_failed_call_that_auto_mode_did_not_block_is_not_one(self):   # control
+        tail = [self._call(1, "t", "Run the tests"),
+                self._result(2, "t", "Exit code 1", error=True),
+                self._say(3, "The tests failed."), *self._end(3)]
+        self.assertEqual(self._row(tail)["attention"], "running")
+
+    def test_a_turn_a_peer_started_does_not_end_the_box(self):
+        tail = self._blocked_turn() + [
+            self._prompt(40, "Another Claude session sent a message: review done", "peer"),
+            self._call(41, "check", "Check the touched test run"), self._result(42, "check"),
+            self._say(43, "The review is done."), *self._end(43)]
+        row = self._row(tail)
+        self.assertEqual(row["attention"], "blocked")
+        self.assertEqual(row["doing"], "Bash: Deploy the Worker with the new name")
+
+    def test_while_a_later_turn_runs_it_is_busy(self):
+        tail = self._blocked_turn() + [
+            self._prompt(40, "Another Claude session sent a message: review done", "peer"),
+            self._call(41, "check", "Check the touched test run")]
+        self.assertEqual(self._row(tail)["attention"], "busy")
+
+    def test_your_prompt_ends_the_box(self):
+        tail = self._blocked_turn() + [
+            self._prompt(40, "wait, this should be a page for our visitors", "human"),
+            self._say(41, "You are right."), *self._end(41)]
+        self.assertEqual(self._row(tail)["attention"], "running")
+
+    def test_your_prompt_with_a_picture_ends_the_box(self):
+        # Claude Code writes a prompt with a pasted picture as a list of blocks
+        pic = json.dumps({"type": "user", "timestamp": self._at(40), "origin": {"kind": "human"},
+                          "promptSource": "typed", "message": {"role": "user", "content": [
+                              {"type": "text", "text": "look at this first"},
+                              {"type": "image", "source": {"type": "base64", "data": "AAAA"}}]}})
+        tail = self._blocked_turn() + [pic, self._say(41, "I see it."), *self._end(41)]
+        self.assertEqual(self._row(tail)["attention"], "running")
+
+    def _queued(self, sec, kind):
+        return json.dumps({"type": "attachment", "timestamp": self._at(sec), "attachment": {
+            "type": "queued_command", "prompt": "and check the cache too",
+            "commandMode": "prompt", "origin": {"kind": kind}}})
+
+    def test_a_prompt_you_typed_while_a_peer_turn_ran_ends_the_box(self):
+        def tail(kind):
+            return self._blocked_turn() + [
+                self._prompt(40, "Another Claude session sent a message: review done", "peer"),
+                self._call(41, "check", "Check the touched test run"), self._result(42, "check"),
+                self._queued(42, kind), self._say(43, "The review is done."), *self._end(43)]
+        self.assertEqual(self._row(tail("human"))["attention"], "running")
+        self.assertEqual(self._row(tail("task-notification"))["attention"], "blocked")   # control
+
+    def test_your_answer_to_the_box_ends_it(self):
+        retry = json.dumps({"type": "system", "subtype": "permission_retry",
+                            "timestamp": self._at(40), "commands": ["true"]})
+        tail = self._blocked_turn() + [
+            retry, self._prompt(40, "Yes, you may run that one command now",
+                                "auto-continuation"),
+            self._call(41, "deploy2", "Deploy the Worker with the new name"),
+            self._result(42, "deploy2"), self._say(43, "Deployed."), *self._end(43)]
+        self.assertEqual(self._row(tail)["attention"], "running")
 
 
 NOW = 1788177600.0                      # 2026-08-31T12:00:00Z
@@ -7138,7 +7278,8 @@ class TestAParkedRow(unittest.TestCase):
                            ("read_codex_threads",
                             lambda env=None, cache=None: [dict(t) for t in threads]),
                            ("verdicts_path", lambda: os.path.join(tmp, "readers.json")),
-                           ("asks_path", lambda: os.path.join(tmp, "asks.json"))):
+                           ("asks_path", lambda: os.path.join(tmp, "asks.json")),
+                           ("boxes_path", lambda: os.path.join(tmp, "boxes.json"))):
             testkit.patch(self, ccwho, name, fake)
         for app in ccwho.terms.APPS:
             testkit.patch(self, app, "titles", lambda timeout=5.0, **k: {})
@@ -7151,6 +7292,24 @@ class TestAParkedRow(unittest.TestCase):
         ccwho.park("s1", rows[0]["ts"], "later", path=path)
         rows, _ = ccwho.collect(cache={})
         self.assertEqual((rows[0]["attention"], rows[0]["park_note"]), ("parked", "later"))
+
+    def test_a_scan_carries_a_box_from_further_back_and_keeps_its_book(self):
+        self.scan_with_parks_at()
+        ended = [json.dumps({"type": "assistant", "timestamp": "2026-08-31T12:00:00.000Z",
+                             "message": {"content": [{"type": "text", "text": "Status."}]}}),
+                 json.dumps({"type": "system", "subtype": "turn_duration"})]
+        testkit.patch(self, ccwho, "read_windows", lambda sid, cache=None: ([], ended, 0))
+        rows, _ = ccwho.collect(cache={})
+        self.assertNotEqual(rows[0]["attention"], "blocked")             # control
+
+        def carried(sid, tail, book, cache=None):
+            book[sid] = {"box": "Bash: Deploy the Worker", "size": 9}
+            return "Bash: Deploy the Worker"
+        testkit.patch(self, ccwho, "carried_box", carried)
+        rows, _ = ccwho.collect(cache={})
+        self.assertEqual((rows[0]["attention"], rows[0]["doing"]),
+                         ("blocked", "Bash: Deploy the Worker"))
+        self.assertEqual(ccwho.load_boxes(), {"s1": {"box": "Bash: Deploy the Worker", "size": 9}})
 
     def test_a_scan_reads_a_codex_threads_park(self):
         thread = {"thread": "01a5eee7-6c14-78f1-b45a-ff4eb61ca7c8", "name": "fix the navbar",

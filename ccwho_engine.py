@@ -254,10 +254,15 @@ def extract_doing(lines):
             continue
         for b in content:
             if isinstance(b, dict) and b.get("type") == "tool_use":
-                name = b.get("name", "?")
-                hint = " ".join(str(brief._tool_hint(name, b.get("input", {}) or {})).split())
-                doing = f"{name}: {hint}" if hint else name
+                doing = _call_text(b)
     return doing
+
+
+def _call_text(block):
+    """A tool_use block as a person reads it: "Bash: what it does"."""
+    name = block.get("name", "?")
+    hint = " ".join(str(brief._tool_hint(name, block.get("input", {}) or {})).split())
+    return f"{name}: {hint}" if hint else name
 
 
 # Only real turns. Idle transcripts keep receiving metadata writes (atis-latch,
@@ -1037,6 +1042,63 @@ def is_asking_you(lines):
     than the session feed noticing.
     """
     return any(name in HUMAN_TOOLS for name in pending_tools(lines))
+
+
+# The result Claude Code gives a call that auto mode blocked (2.1.346 and 2.1.353)
+_AUTO_BLOCKED = "Permission for this action was denied by the Claude Code auto mode classifier"
+
+
+def blocked_call(lines):
+    """The call auto mode blocked that waits on you, as "Tool: what", or "".
+    From `lines` alone: carried_box also looks further back."""
+    return _box_of(lines)[1]
+
+
+def _box_of(lines):
+    """(settled, the box): settled when `lines` hold what decides the box - a
+    turn that ended on a blocked call, your prompt or your answer. Else the box
+    may stand further back.
+
+    When a turn ends on a call auto mode blocked, Claude Code (seen on 2.1.346 and
+    2.1.353) shows "Run anyway? Auto mode blocked it" above the prompt (ctrl+x y, o
+    or d). The session file says nothing of it: its status is "shell" while a background
+    command runs, else idle, and waitingFor is empty (nightly-checks,
+    2026-12-19). It stands until you answer it (`permission_retry`) or you
+    type a prompt; a turn a peer or a task starts does not end it (measured the
+    same day). A call after the blocked one in its turn ends it (the tool result
+    says Claude Code asks about the last call); of calls in one message, the last
+    one decides - not measured. Not known: what "y" and "d" (deny) write - if
+    nothing, the row stays in NEEDS YOU until your next prompt."""
+    calls, denied = {}, set()
+    last = standing = None
+    settled = False
+    for d in as_records(lines):
+        kind = d.get("type")
+        content = d.get("message", {}).get("content")
+        blocks = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+        if kind == "assistant":
+            for b in blocks:
+                if b.get("type") == "tool_use":
+                    last = b.get("id")
+                    calls[last] = _call_text(b)
+        elif kind == "attachment":
+            if _queued_by_a_person(d):
+                standing, settled = None, True
+        elif kind == "user":
+            # a prompt with a picture is a list of blocks; a tool result has no origin
+            if _a_person_said(d):
+                standing, settled = None, True
+            for b in blocks:
+                if (b.get("type") == "tool_result" and b.get("is_error")
+                        and _text_of(b.get("content")).startswith(_AUTO_BLOCKED)):
+                    denied.add(b.get("tool_use_id"))
+        elif kind == "system" and d.get("subtype") == "permission_retry":
+            standing, settled = None, True
+        elif kind == "system" and d.get("subtype") in _TURN_END:
+            if last is not None and last in denied:
+                standing, settled = calls[last], True
+            last = None
+    return settled, standing or ""
 
 
 # What Claude Code writes when a turn ends. Measured over the newest 300
@@ -4183,7 +4245,7 @@ def _park_holds(parked_at, ts):
 
 def build_row(session, head, tail, mtime, now=None, orphan_count=0, work=0, tty="",
               tab_title="", reviewed=None, windowed=None, dead_loops=(), terminal="",
-              parks=None, carried="", carried_ts=None, told=None):
+              parks=None, carried="", carried_ts=None, told=None, carried_box=None):
     """One display row from one session's data. Pure: no disk, no subprocess.
     `carried`: the ask that stands, when the tail is too short to show it, and
     `carried_ts` when it was first made (carried_ask). `told`: what _asks_of
@@ -4210,7 +4272,11 @@ def build_row(session, head, tail, mtime, now=None, orphan_count=0, work=0, tty=
     # A question it asked you outranks whatever the feed says, in both
     # directions: the transcript gains the question the moment it is asked, and
     # gains your answer the moment you give it.
-    if is_asking_you(tail):
+    # a call auto mode blocked, with the turn over: its box waits on you
+    # (`carried_box`: carried_box's answer, or None to read the tail alone)
+    box = ((blocked_call(tail) if carried_box is None else carried_box)
+           if turn_ended(tail) else "")
+    if is_asking_you(tail) or box:
         attention = "blocked"
     elif status == "waiting":
         attention = waiting_kind(tail)
@@ -4283,7 +4349,7 @@ def build_row(session, head, tail, mtime, now=None, orphan_count=0, work=0, tty=
         "waitingFor": session.get("waitingFor", ""),
         "name": session.get("name", "?"),
         "title": extract_title(tail) or extract_title(head),
-        "doing": extract_doing(tail),
+        "doing": box or extract_doing(tail),
         "ask": ask,
         "api_error": failed,
         "since": since(ts if ts is not None else mtime, now=now),
@@ -4508,6 +4574,63 @@ def carried_ask(session_id, tail, book, cache=None, told=None):
     return ask, ts
 
 
+def boxes_path():
+    return os.path.expanduser("~/.cache/ccwho/boxes.json")
+
+
+def load_boxes(path=None):
+    """Session id -> {"box", "size"}: the box auto mode left (blocked_call), and
+    the size of the transcript at the look that found it. Never raises."""
+    try:
+        with open(path or boxes_path()) as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    return {sid: e for sid, e in (data.items() if isinstance(data, dict) else ())
+            if isinstance(e, dict) and isinstance(e.get("box"), str)
+            and type(e.get("size")) is int}
+
+
+def save_boxes(book, path=None):
+    path = path or boxes_path()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w") as fh:
+            json.dump(book, fh)
+        os.replace(tmp, path)
+    except OSError:
+        pass                            # the next scan reads it from the transcript
+
+
+def carried_box(session_id, tail, book, cache=None):
+    """The box over a call auto mode blocked that stands for this session (see
+    blocked_call), also when the turns since - a peer's, a task's - fill more
+    than the tail (review, 2026-12-20: 4 of 24 real boxes stood over 1.8 to 8.7
+    MiB). Made as carried_ask is: the tail answers when it settles the box or
+    holds the whole transcript; else the book, when the tail reaches back to its
+    last look; else one read further back. `book` changes when the box does, or
+    when the session grew by ASKS_STEP."""
+    settled, box = _box_of(tail)
+    path = transcript_path_cached(session_id, cache)
+    try:
+        size = os.path.getsize(path) if path else None
+    except OSError:
+        size = None
+    if size is None:
+        return box
+    entry = book.get(session_id)
+    grew = size - entry["size"] if entry else None
+    if not settled and size > TAIL_BYTES:
+        if grew is not None and 0 <= grew <= ASKS_REACH:
+            box = entry["box"]          # nothing since the last look settles it
+        else:
+            box = _box_of(_records_further_back(path, size))[1]
+    if grew is None or entry["box"] != box or not 0 <= grew < ASKS_STEP:
+        book[session_id] = {"box": box, "size": size}
+    return box
+
+
 # What you have already looked at, and up to when. Keyed by session, valued by
 # the turn you dismissed - so the session doing more work brings it back all by
 # itself, with no transition to track.
@@ -4712,6 +4835,8 @@ def collect(cache=None, status=None, session_apps=True, samples=STACK_PER_SCAN):
     parks = load_parks()
     asks_known = load_asks()
     asks = dict(asks_known)
+    boxes_known = load_boxes()
+    boxes = dict(boxes_known)
     rows = []
     parents, commands = parent_map(ps_out), command_map(ps_out)
     # the spare and the parked terminal still count above - as live claude
@@ -4739,6 +4864,7 @@ def collect(cache=None, status=None, session_apps=True, samples=STACK_PER_SCAN):
                                     names=comms))
         told = told_of(sid, tail, cache)
         carried, carried_ts = carried_ask(sid, tail, asks, cache=cache, told=told)
+        box = carried_box(sid, tail, boxes, cache=cache)
         servers = mcp_server_commands(commands.get(s.get("pid")), s.get("cwd"),
                                       claude_json_path(s.get("configDir", "")), cache)
         rows.append(build_row(s, head, tail, mtime, orphan_count=summary["detached"],
@@ -4746,6 +4872,7 @@ def collect(cache=None, status=None, session_apps=True, samples=STACK_PER_SCAN):
                               tty=tty, tab_title=titles.get(terms.short_tty_full(tty), ""),
                               reviewed=reviewed, parks=parks,
                               carried=carried, carried_ts=carried_ts, told=told,
+                              carried_box=box,
                               windowed=windowed(tty, shown, blind=blind),
                               terminal=app_of_tty.get(terms.short_tty_full(tty), "") if tty else "",
                               dead_loops=dead))
@@ -4761,6 +4888,9 @@ def collect(cache=None, status=None, session_apps=True, samples=STACK_PER_SCAN):
     asks = {sid: entry for sid, entry in asks.items() if sid in live}
     if asks != asks_known:
         save_asks(asks)
+    boxes = {sid: entry for sid, entry in boxes.items() if sid in live}
+    if boxes != boxes_known:
+        save_boxes(boxes)
     if status is not None:
         # The same value the cheap check computes, so finishing a scan never
         # leaves the check thinking the world moved. Taken BEFORE the Codex

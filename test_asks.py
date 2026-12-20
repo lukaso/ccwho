@@ -805,6 +805,117 @@ class AskBook(unittest.TestCase):
         return ccwho.carried_ask(self.SID, self.tail(), book)
 
 
+DENIED = ("Permission for this action was denied by the Claude Code auto mode classifier. "
+          "Reason: [Destructive or Unwanted Actions].")
+
+
+def blocked(tool_id="deploy", desc="Deploy the Worker"):
+    """A turn that ends on a call auto mode blocked: its box waits on you."""
+    return [{"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": tool_id, "name": "Bash",
+                 "input": {"command": "true", "description": desc}}]}},
+            user([{"type": "tool_result", "tool_use_id": tool_id, "content": DENIED,
+                   "is_error": True}]),
+            said("What's left is to deploy the Worker."), STOP, END]
+
+
+class TestABoxOlderThanTheTail(AskBook):
+    """The box over a blocked call stands over turns a peer or a task starts, and
+    those can fill more than the tail (review, 2026-12-20: 4 of 24 real boxes
+    stood over 1.8 to 8.7 MiB of them). Carried as an ask is."""
+
+    BOX = "Bash: Deploy the Worker"
+
+    def setUp(self):
+        super().setUp()
+        testkit.patch(self, ccwho, "boxes_path", lambda: os.path.join(self.dir, "boxes.json"))
+
+    def box(self, book):
+        return ccwho.carried_box(self.SID, self.tail(), book)
+
+    def blocked_then_filled(self):
+        self.write(*blocked())
+        self.pad(ccwho.TAIL_BYTES + 1024)
+        self.write(*NOT_A_PERSON["a finished task"], said("Status."), END)
+
+    def test_the_first_look_reads_further_back_and_finds_it(self):
+        self.blocked_then_filled()
+        self.assertEqual(ccwho.blocked_call(self.tail()), "")             # the tail cannot see it
+        book = {}
+        self.assertEqual(self.box(book), self.BOX)
+        self.assertEqual(len(self.deep), 1)
+        self.assertEqual(book[self.SID]["box"], self.BOX)
+
+    def test_you_spoke_beyond_the_tail_so_it_is_gone(self):            # control
+        self.write(*blocked(), human("hang on"), said("Right."), END)
+        self.pad(ccwho.TAIL_BYTES + 1024)
+        self.write(*NOT_A_PERSON["a finished task"], said("Status."), END)
+        self.assertEqual(self.box({}), "")
+
+    def test_the_next_look_does_not_read_back_again(self):
+        self.blocked_then_filled()
+        book = {}
+        self.box(book)
+        self.write(*NOT_A_PERSON["a peer's message"], said("Noted."), END)
+        self.assertEqual(self.box(book), self.BOX)
+        self.assertEqual(len(self.deep), 1)
+
+    def test_it_stays_after_the_tail_moved_past_it(self):
+        self.write(*blocked())
+        book = {}
+        self.assertEqual(self.box(book), self.BOX)
+        for _ in range(20):                         # far past the tail, a look at each step
+            self.pad(ccwho.ASKS_STEP // 2)
+            self.write(*NOT_A_PERSON["a finished task"], said("Status."), END)
+            self.assertEqual(self.box(book), self.BOX)
+        self.assertEqual(ccwho.blocked_call(self.tail()), "")             # the tail cannot see it
+        self.assertEqual(self.deep, [])
+
+    def test_your_prompt_in_the_tail_ends_a_carried_box(self):
+        self.blocked_then_filled()
+        book = {}
+        self.box(book)
+        self.write(human("do the deploy later"), said("OK."), END)
+        self.assertEqual(self.box(book), "")
+        self.assertEqual(book[self.SID]["box"], "")
+
+    def test_your_answer_in_the_tail_ends_a_carried_box(self):
+        self.blocked_then_filled()
+        book = {}
+        self.box(book)
+        self.write({"type": "system", "subtype": "permission_retry", "commands": ["true"]})
+        self.assertEqual(self.box(book), "")
+
+    def test_a_new_box_in_a_large_transcript_the_book_knows(self):
+        # every scan after the first: the book says no box, and the turn that
+        # ends on a blocked call is what makes one (review round 2, 2026-12-20)
+        self.pad(ccwho.TAIL_BYTES + 1024)
+        self.write(*NOT_A_PERSON["a finished task"], said("Status."), END)
+        book = {}
+        self.assertEqual(self.box(book), "")                               # control
+        self.write(*blocked())
+        self.assertEqual(self.box(book), self.BOX)
+        self.assertEqual(book[self.SID]["box"], self.BOX)
+
+    def test_a_short_transcript_needs_no_book_read(self):              # control
+        self.write(*blocked())
+        self.assertEqual(self.box({}), self.BOX)
+        self.assertEqual(self.deep, [])
+
+    def test_the_book_survives_a_save_and_a_load(self):
+        book = {self.SID: {"box": self.BOX, "size": 123}}
+        ccwho.save_boxes(book)
+        self.assertEqual(ccwho.load_boxes(), book)
+
+    def test_a_row_takes_the_carried_box(self):
+        self.blocked_then_filled()
+        session = {"sessionId": self.SID, "cwd": "/x/webshop", "status": "busy", "name": "s"}
+        tail = self.tail()
+        self.assertEqual(ccwho.build_row(session, [], tail, 0, work=1)["attention"], "running")
+        row = ccwho.build_row(session, [], tail, 0, work=1, carried_box=self.BOX)
+        self.assertEqual((row["attention"], row["doing"]), ("blocked", self.BOX))
+
+
 class TestAnAskOlderThanTheTail(AskBook):
 
     def asked_then_filled(self):

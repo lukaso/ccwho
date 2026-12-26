@@ -10,6 +10,7 @@ test here depends on what is running on this machine.
 import asyncio
 import subprocess
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -4260,11 +4261,27 @@ class TestYouCanSeeWhichRowIsBeingOpened(UiTest):
             await pilot.press("enter")
             await pilot.pause()
             row = [w for w in app.query(ui.Row) if w.has_class("acting")][0]
-            first = row.has_class("pulse")
-            app.pulse()
+            # no await in here: the app's own timer blinks it too, and one that
+            # fired in a pause put the mark back before the look
+            seen = [row.has_class("pulse")]
+            for _ in range(2):
+                app.pulse()
+                seen.append(row.has_class("pulse"))
+            self.assertEqual(seen, [seen[0], not seen[0], seen[0]],
+                             "a mark that never changes is easy to miss")
+
+    async def test_it_blinks_by_itself(self):
+        adapter = FakeAdapter(hang=True)
+        app = self.app(adapter=adapter)
+        async with app.run_test() as pilot:
             await pilot.pause()
-            self.assertNotEqual(row.has_class("pulse"), first,
-                                "a mark that never changes is easy to miss")
+            await pilot.press("enter")
+            await pilot.pause()
+            row = [w for w in app.query(ui.Row) if w.has_class("acting")][0]
+            first, end = row.has_class("pulse"), time.monotonic() + 20
+            while row.has_class("pulse") == first and time.monotonic() < end:
+                await asyncio.sleep(0.01)
+            self.assertNotEqual(row.has_class("pulse"), first, "nothing blinks it")
 
     async def test_the_mark_goes_when_the_window_is_open(self):
         app = self.app()

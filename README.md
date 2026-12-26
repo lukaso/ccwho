@@ -22,6 +22,7 @@ or with options, it prints the table above.
 ## Install
 
 macOS, Claude Code, and iTerm2 or Terminal.app (see [Terminal.app](#terminalapp)).
+ccwho also goes to sessions in [Rex](#rex).
 
 ```sh
 brew install lukaso/ccwho/ccwho
@@ -109,6 +110,29 @@ Install iTerm2, start it, then run `ccwho setup` again directly in an iTerm2 win
 gives Accessibility to the app setup runs in, and it is iTerm2 that needs it. There is nothing to undo
 first. From then on `ccwho doctor` checks the iTerm2 steps too.
 
+## Rex
+
+ccwho runs in a Rex pane, and a session in a Rex pane has a window to go to: Enter
+(or `ccwho open`) shows its Rex session, tab and pane, and brings Rex to the front.
+
+**Turn on Remote Control in Rex: Settings > General.** Rex refuses to show a pane for
+another program without it, and only you can turn it on. While it is off, ccwho says
+so and nothing moves. ccwho asks Rex with Rex's own command line tool, not by Apple
+Event, so macOS shows no Automation prompt.
+
+**Known limits.**
+
+- ccwho opens no window in Rex yet. A background session you attach, or a session you
+  reopen, opens in iTerm2 or Terminal.app, also when it was in Rex before.
+- After a restart, let Rex finish first: it can resume its Claude Code sessions by
+  itself. Then run `ccwho ls`, and only then `ccwho restore --open`: a session resumed
+  twice has two processes on it.
+- A session in Rex's quick terminal is not brought to the front. ccwho says where it
+  is, and you open the quick terminal.
+- The rows show Claude Code's own title, not the name of the Rex tab.
+- The hotkey window that `ccwho setup` adds is an iTerm2 feature. In Rex, run `ccwho`
+  in the quick terminal, and give that a shortcut in Settings > Interface.
+
 ## Why
 
 Agent view and every third-party fleet tool show you a session **name**. When your
@@ -149,7 +173,7 @@ Compared with herdr v0.9.3 and [its docs](https://herdr.dev/docs/), on 2026-10-0
 | Usage limits | Plugins (`herdr-agent-usage`) | 5h and 7d use for each account used in the last two weeks, with pace and age, after `ccwho setup` adds its statusLine. Also Codex's ([subscription usage](#subscription-usage)) |
 | Agents control agents | Yes. With the socket API and CLI, an agent can open panes, send prompts, read output, wait until another agent is blocked, and show notifications | No. An agent cannot send a prompt to a session or read its screen. It can read the state of every Claude Code session with `ccwho ls --json`. When an agent runs `kill` or `clean`, they take only what its own session started. An agent stops no session |
 | Remote machines | Yes: several SSH hosts in one window. A phone works through any SSH client | No. Local Mac only |
-| Platforms | macOS, Linux, Windows; any terminal | macOS. It lists sessions in any terminal; only iTerm2 and Terminal.app windows can be brought to the front |
+| Platforms | macOS, Linux, Windows; any terminal | macOS. It lists sessions in any terminal; only iTerm2, Terminal.app and Rex windows can be brought to the front |
 | Extensions | Plugin marketplace, more than 1,400 plugins | None |
 
 ## The live list
@@ -613,7 +637,7 @@ role's purpose too (`kill` and `open` never act on what a session wrote about
 itself). An ambiguous search lists the candidates rather than guessing, with the same
 last line. It goes to the app
 whose tab shows that tty: iTerm2 (`tty of session` over its windows) or Terminal.app
-(`tty` of each tab). A background session gets a window (`claude attach`). Words
+(`tty` of each tab), or Rex (the pane whose first process is on that tty). A background session gets a window (`claude attach`). Words
 that match no running session are looked for among the ended ones, as `ccwho ls`
 finds them, and the one they find is reopened in a new window. A running session
 is matched by what the list shows of it; one found only by what was said in it is
@@ -758,7 +782,8 @@ does not count. It writes only into a pane where nothing runs but a shell at its
 prompt, and clears a half-typed line there first. Every other terminal session - and
 one whose pane closed before the write - opens in a new window, as before. `restore --check`
 says how many of the saved panes are open now. A session saved from a Terminal.app
-tab reopens in a new Terminal.app window ([#30](https://github.com/lukaso/ccwho/issues/30)).
+tab reopens in a new Terminal.app window ([#30](https://github.com/lukaso/ccwho/issues/30)),
+and one saved from a Rex pane in a new iTerm2 or Terminal.app window ([Rex](#rex)).
 
 The pane comes from iTerm2 when it answers, and from the session's own process when
 it does not: iTerm2 puts `ITERM_SESSION_ID=w0t1p2:<pane id>` in every pane it starts,

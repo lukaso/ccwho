@@ -4888,7 +4888,12 @@ def restore(argv):
     # one seen running runs, whatever else could not be read (as `ccwho open`)
     live = {sid: r for r in rows for sid in engine.answers_for(r) if sid}
     sys.stdout.write(engine.render_restore(man, color=color, links=links, live=live))
-    sys.stdout.write("\nadd --open to reopen these, each in the terminal app it was in.\n")
+    # an app no window can be opened in: its sessions go where the rest do (_record_app)
+    shut = [app.label for app in engine.terms.APPS if not app.opens_windows
+            and any(_record_key(e_) == app.key for e_ in engine.manifest_entries(man))]
+    sys.stdout.write("\nadd --open to reopen these, each in the terminal app it was in"
+                     + "".join(f" (not {label}'s: ccwho cannot open a window there yet)" for label in shut)
+                     + ".\n")
     if not status.get("source_ok", False):
         print("\nccwho restore: could not read which sessions run now - do not resume one"
               " that still runs: that starts a second process on it.")

@@ -8576,6 +8576,23 @@ class TestANewWindowOpensInTheAppTheSessionWasIn(unittest.TestCase):
             self.save("2026-09-02T0000.json", dict(self.ENTRY, terminal=newer))
             self.assertIs(runner.known_apps()[self.SID], app, (older, newer))
 
+    def test_one_no_window_can_open_in_is_passed_over(self):
+        # Rex shows sessions, but ccwho cannot open a window in it
+        self.save("2026-09-01T0000.json", dict(self.ENTRY, terminal="rex"))
+        os.environ["TERM_PROGRAM"] = "Apple_Terminal"
+        self.assertIs(runner.window_app(self.SID), runner.engine.terms.TERMINAL)
+
+    def test_the_listing_says_which_do_not_go_back(self):
+        testkit.patch(self, runner, "scan", lambda **k: ([], {}))
+        for app, says in (("rex", "each in the terminal app it was in"
+                                  " (not Rex's: ccwho cannot open a window there yet)."),
+                          ("terminal", "each in the terminal app it was in.")):     # control
+            self.save("2026-09-01T0000.json", dict(self.ENTRY, terminal=app))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                runner.restore([])
+            self.assertIn("add --open to reopen these, " + says + "\n", out.getvalue())
+
     def test_a_manifest_no_parser_can_read(self):
         # nested past the parser's depth: the other saves still count
         self.save("2026-09-01T0000.json", dict(self.ENTRY, terminal="terminal"))

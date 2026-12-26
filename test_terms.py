@@ -11,8 +11,10 @@ import json
 import os
 import re
 import subprocess
+import threading
 import time
 import unittest
+from unittest import mock
 
 import ccwho_engine as engine
 import testkit
@@ -346,7 +348,8 @@ class TestTerminalAppIsABackend(unittest.TestCase):
         out = self.ps((100, 1, "iTerm2"), (300, 100, "login"), (400, 1, TERMINAL_APP),
                       (401, 400, "login"))
         self.assertEqual(terms.survey(out, p), {"iterm2": ({"ttys024": 300}, True),
-                                                "terminal": ({"ttys050": 401}, True)})
+                                                "terminal": ({"ttys050": 401}, True),
+                                                "rex": ({}, False)})
         self.assertEqual(terms.owners(out, p), {"ttys024": 300, "ttys050": 401})
 
     def test_it_has_its_own_gate_files(self):
@@ -361,6 +364,305 @@ class TestTerminalAppIsABackend(unittest.TestCase):
         self.assertIn('tell application "Terminal"', script)
         self.assertEqual(terms.parse_titles("/dev/ttys050\t\u2733 fixing it\n\n"),
                          {"ttys050": "\u2733 fixing it"})
+
+
+class TestRexIsABackend(unittest.TestCase):
+    """Rex, read from ps. Measured 2026-12-26: its server (ucomm `rex`, no tty)
+    starts each pane's first process - a `login`, or the command itself - and
+    lives on when the app (ucomm `Rex`) quits. Its command line tool has the
+    server's ucomm."""
+
+    ME = os.getuid()
+    procs = TestWhoShowsATty.procs
+    ps = TestWhoShowsATty.ps
+
+    def tables(self, uid=None, app=True):
+        uid = self.ME if uid is None else uid
+        rows = [(500, "??", uid, "rex"), (501, "ttys057", uid, "claude"),
+                (502, "ttys058", 0, "login"), (503, "ttys058", uid, "zsh")]
+        out = [(500, 1, "rex server run"), (501, 500, "claude"), (502, 500, "login"), (503, 502, "-zsh")]
+        if app:
+            rows.append((510, "??", uid, "Rex"))
+            out.append((510, 1, "/Applications/Rex.app/Contents/MacOS/Rex"))
+        return self.ps(*out), self.procs(*rows)
+
+    def test_its_panes_are_what_its_server_started(self):
+        out, p = self.tables()
+        self.assertEqual(terms.REX.pids(p), [510])
+        self.assertEqual(terms.REX.owners(out, p), {"ttys057": 501, "ttys058": 502})
+        self.assertEqual(terms.owners(out, p), {"ttys057": 501, "ttys058": 502})
+
+    def test_what_its_command_line_tool_starts_is_not_its(self):        # control
+        # `rex` typed in an iTerm2 pane: same ucomm as the server, but on a tty
+        p = self.procs((100, "??", self.ME, "iTerm2"), (300, "ttys024", 0, "login"),
+                       (301, "ttys024", self.ME, "rex"), (302, "ttys024", self.ME, "ssh"))
+        out = self.ps((100, 1, "iTerm2"), (300, 100, "login"), (301, 300, "rex hosts"), (302, 301, "ssh"))
+        self.assertEqual(terms.REX.owners(out, p), {})
+        self.assertEqual(terms.owners(out, p), {"ttys024": 300})
+
+    def test_another_user_s_rex_is_not_ours(self):                      # control
+        out, p = self.tables(uid=self.ME + 1)
+        self.assertEqual(terms.REX.pids(p), [])
+        self.assertEqual(terms.REX.owners(out, p), {})
+
+    def test_with_the_app_shut_its_panes_are_known_and_it_does_not_run(self):
+        # the engine reads this as "could not tell", never "no window" (blind)
+        out, p = self.tables(app=False)
+        self.assertEqual(terms.survey(out, p)["rex"], ({"ttys057": 501, "ttys058": 502}, False))
+        self.assertTrue(terms.REX.shells_outlive_it)
+
+    def test_a_row_names_it(self):
+        self.assertIs(terms.app_of({"terminal": "rex"}), terms.REX)
+
+    def test_it_is_sent_no_apple_event_for_tab_names(self):
+        testkit.patch(self, engine.terms, "ask", lambda *a, **k: self.fail("asked Rex by Apple Event"))
+        self.assertEqual(terms.titles_cached({}, procs=self.tables()[1], apps=[terms.REX]), {})
+
+    def test_no_new_window_opens_in_it_yet(self):
+        # it cannot be told to open one: where you are, or what runs, is another app
+        p = self.tables()[1]
+        self.assertIs(terms.default_app({"TERM_PROGRAM": "rex"}, lambda: p, lambda app: True), terms.ITERM2)
+        self.assertIs(terms.default_app({}, lambda: p, lambda app: False), terms.TERMINAL)
+        self.assertEqual(terms.REX.open_script([]), "")         # a restore walks every app
+
+    def test_a_list_from_before_rex_opens_nothing_in_it(self):
+        # an open list reloads this module and never ccwho.py: its own rule for a
+        # saved record knows no opens_windows, only "is it on this Mac" - and what
+        # it then opens must say so, not raise in the list's worker (review 1)
+        self.assertIs(terms.REX.installed(), False)
+        testkit.patch(self, subprocess, "run", lambda *a, **k: self.fail(f"ran {a}"))
+        self.assertEqual(terms.open_window(terms.REX, "claude attach x", 5.0),
+                         "ccwho cannot open a window in Rex yet")
+
+
+class TestAJumpToARexPane(unittest.TestCase):
+    """Rex is told by its command line tool, never by Apple Event. The pane is
+    the one whose first process is the tty's: Rex's own word, checked with ps."""
+
+    PS = ("500 1 ?? {me} rex\n510 1 ?? {me} Rex\n501 500 ttys057 {me} claude\n"
+          "502 500 ttys058 0 login\n503 502 ttys058 {me} zsh\n504 500 ttys059 {me} zsh\n")
+    PHONE = {"client_id": "client:phone", "info": {"kind": "app", "platform": "ios"},
+             "principal": {"transport": "pairing"}}
+    CLI = {"client_id": "client:cli", "principal": {"transport": "unix", "pid": 510}}
+    MAC = {"client_id": "client:mac", "info": {"kind": "app", "platform": "macos"},
+           "principal": {"transport": "unix", "pid": 510}}
+
+    def rex(self, clients=None, fail=None, lands="block:b", pids=None, ps=None, binary=True,
+            opens=0, nowhere=(), clock=None, others=()):
+        """A Rex with sessions s1 (panes a, b in windows w1, w2) and the quick
+        terminal's; `fail` maps a method - or (method, id) for one session or pane -
+        to (exit code, stdout, stderr) or an exception."""
+        calls, fail = [], fail or {}
+        pids = pids or {"block:a": 501, "block:b": 502, "block:q": 504}
+        blocks = {"session:s1": [("block:a", "window:w1"), ("block:b", "window:w2")],
+                  "session:q": [("block:q", "window:wq")] + [(b, "window:wq") for b in others]}
+
+        def answer(method, args):
+            if method == "session.list":
+                return {"sessions": [{"session_id": "session:s1", "label": "work"},
+                                     {"session_id": "session:q", "label": "quick-terminal"}]}
+            if method == "session.list_blocks":
+                return {"blocks": [dict({"block_id": b, "creator_name": "com.example.web" if "web" in b
+                                          else "com.superlogical.terminal"},
+                                         **({} if b in nowhere else {"window_id": w}))
+                                    for b, w in blocks[args["session_id"]]]}
+            if method == "block.method":
+                pid = pids.get(args["block_id"])
+                return {"child": {"pid": pid} if pid else None}
+            if method == "client.list":
+                return {"clients": [self.PHONE, self.CLI, self.MAC] if clients is None else clients}
+            if method == "session.view":
+                return {"active_window_id": "window:w2",
+                        "windows": [{"window_id": "window:w1", "focused_block_id": "block:a"},
+                                    {"window_id": "window:w2", "focused_block_id": lands}]}
+            return {}
+
+        def run(argv, **kw):
+            self.assertIsNotNone(kw.get("timeout"), argv)       # never without a deadline
+            if clock is not None:
+                clock(kw["timeout"])
+            if argv[0] == "ps":
+                rc, out = ps or (0, self.PS)
+                return subprocess.CompletedProcess(argv, rc, out.format(me=os.getuid()), "")
+            if argv[0] == "open":
+                calls.append(("open", argv[1:], kw))
+                return subprocess.CompletedProcess(argv, opens, "", "/Users/me/secret")
+            self.assertEqual(argv[0], "/fake/rex")
+            if not binary:
+                raise FileNotFoundError(argv[0])
+            self.assertIn("--autostart=false", argv)
+            at = argv.index("call")
+            method, args = argv[at + 1], json.loads(argv[at + 2])
+            calls.append((method, args, kw))
+            bad = fail.get(method) or fail.get((method, args.get("block_id") or args.get("session_id")))
+            if isinstance(bad, BaseException):
+                raise bad
+            if bad:
+                return subprocess.CompletedProcess(argv, bad[0], bad[1], bad[2] if len(bad) > 2 else "")
+            return subprocess.CompletedProcess(argv, 0, json.dumps(answer(method, args)), "")
+        testkit.patch(self, subprocess, "run", run)
+        testkit.patch(self, engine.terms, "REX_CLI", "/fake/rex")
+        return calls
+
+    MOVES = ("client.perform", "session.focus_block", "open")
+
+    def moved(self, calls):
+        return [c[:2] for c in calls if c[0] in self.MOVES]
+
+    def test_it_shows_the_tab_then_the_pane_then_the_app(self):
+        calls = self.rex()
+        self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0), "focused /dev/ttys058")
+        (a, perform), (b, focus), (c, opened) = self.moved(calls)
+        self.assertEqual((a, b, c), self.MOVES)
+        self.assertEqual((perform["client_id"], perform["action"], perform["args"]),
+                         ("client:mac", "session.select",         # the Mac's app: no phone, no tool
+                          {"session_id": "session:s1", "window_id": "window:w2"}))
+        self.assertEqual(focus, {"session_id": "session:s1", "block_id": "block:b"})
+        self.assertEqual(opened, ["-b", "com.superlogical.rex"])
+
+    def test_no_pane_of_that_process_moves_nothing(self):
+        calls = self.rex(pids={"block:a": 501, "block:b": 999, "block:q": 504})
+        self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0), "not found: /dev/ttys058")
+        self.assertEqual(self.moved(calls), [])
+
+    def test_the_quick_terminal_is_not_pulled_into_a_window(self):
+        calls = self.rex()
+        self.assertEqual(terms.focus(terms.REX, "ttys059", 5.0), "it is in Rex's quick terminal - open that")
+        self.assertEqual(self.moved(calls), [])
+
+    def test_it_says_where_to_allow_it(self):
+        calls = self.rex(fail={"client.perform": (
+            1, "", "Rex.app is not accepting actions. Turn on Remote Control in its Settings."
+                   " (status=403 code=refused)")})
+        self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0),
+                         "Rex refused - turn on Remote Control in Rex: Settings > General")
+        self.assertEqual([m for m, _a in self.moved(calls)], ["client.perform"])     # nothing after it
+
+    def test_another_refusal_is_not_about_that_setting(self):           # control
+        self.rex(fail={"client.perform": (1, "", "Rex.app has no window to act in. (code=refused)")})
+        self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0),
+                         "Rex refused to show it - open a Rex window, then try again")
+
+    def test_one_other_session_or_pane_does_not_stop_it(self):
+        for name, bad in (("closed since", (3, "", "gone")), ("broken", (1, "", "x")),
+                          ("never answers", subprocess.TimeoutExpired("rex", 1))):
+            for at in (("session.list_blocks", "session:q"), ("block.method", "block:a")):
+                with self.subTest(name, at=at):
+                    self.rex(fail={at: bad})
+                    self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0), "focused /dev/ttys058")
+
+    def test_not_found_is_said_only_when_every_pane_answered(self):
+        stuck = subprocess.TimeoutExpired("rex", 1)
+        for at, bad, says in (("block.method", (4, "", ""), "Rex's server did not answer (exit 4)"),
+                              ("session.list_blocks", (4, "", ""), "Rex's server did not answer (exit 4)"),
+                              (("block.method", "block:b"), stuck, "one of Rex's panes did not answer"),
+                              (("block.method", "block:b"), (3, "", ""), "not found: /dev/ttys058")):   # it closed
+            with self.subTest(at, bad=bad):
+                calls = self.rex(fail={at: bad})
+                self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0), says)
+                self.assertEqual(self.moved(calls), [])
+
+    def test_no_process_list_is_not_not_found(self):
+        for ps in ((1, ""), (0, ""), (1, self.PS.splitlines()[0] + "\n")):
+            with self.subTest(ps):
+                calls = self.rex(ps=ps)
+                self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0),
+                                 "could not read the process list (ps)")
+                self.assertEqual(self.moved(calls), [])
+
+    def test_a_pane_in_no_tab_moves_nothing(self):
+        calls = self.rex(nowhere=("block:b",))
+        self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0), "not found: /dev/ttys058")
+        self.assertEqual(self.moved(calls), [])
+
+    def test_rex_not_brought_to_the_front_is_not_focused(self):
+        # "focused" also marks a finished turn as looked at
+        self.rex(opens=1)
+        self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0),
+                         "Rex has it, but macOS did not bring Rex to the front (open exit 1)")
+
+    def test_every_call_shares_one_deadline(self):
+        now, left, lock = [100.0], [], threading.Lock()
+
+        def clock(timeout):
+            with lock:
+                left.append((timeout, 105.0 - now[0]))
+                now[0] += 0.3
+        testkit.patch(self, engine.terms, "time", mock.Mock(monotonic=lambda: now[0]))
+        self.rex(clock=clock)
+        self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0), "focused /dev/ttys058")
+        self.assertGreater(len(left), 8)
+        for timeout, was_left in left:
+            self.assertLessEqual(timeout, was_left + 0.3 * 8 + 0.001)       # eight at a time
+        self.assertLess(left[-1][0], 3.0)
+
+    def test_nothing_starts_after_the_deadline(self):
+        now, starts, lock = [100.0], [], threading.Lock()
+
+        def clock(_timeout):
+            with lock:
+                starts.append(now[0])
+                now[0] += 0.3
+        testkit.patch(self, engine.terms, "time", mock.Mock(monotonic=lambda: now[0]))
+        calls = self.rex(clock=clock, others=[f"block:x{i}" for i in range(60)],
+                         fail={"block.method": subprocess.TimeoutExpired("rex", 1)})
+        self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0), "one of Rex's panes did not answer")
+        self.assertEqual(self.moved(calls), [])
+        # eight at a time: one may start just as the others use up the rest
+        self.assertLess(max(starts), 105.0 + 0.3 * 8)
+        self.assertLess(len(starts), 30)
+
+    def test_only_a_terminal_is_asked_for_its_process(self):
+        calls = self.rex(others=["block:web"])
+        self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0), "focused /dev/ttys058")
+        asked = {a["block_id"] for m, a, _kw in calls if m == "block.method"}
+        self.assertEqual(asked, {"block:a", "block:b", "block:q"})
+
+    def test_one_pane_may_not_use_up_the_deadline(self):
+        calls = self.rex()
+        terms.focus(terms.REX, "ttys058", 5.0)
+        waits = [kw["timeout"] for m, _a, kw in calls if m in ("session.list_blocks", "block.method")]
+        self.assertEqual(len(waits), 5)
+        self.assertLessEqual(max(waits), terms.REX_PANE_WAIT)
+
+    def test_the_app_is_not_open(self):
+        calls = self.rex(clients=[self.PHONE, self.CLI])
+        self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0), "Rex is not open - open it, then try again")
+        self.assertEqual(self.moved(calls), [])
+
+    def test_another_pane_in_front_is_not_focused(self):
+        self.rex(lands="block:z")
+        self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0),
+                         "asked for /dev/ttys058 but landed on another pane")
+
+    def test_what_went_wrong_is_a_code_never_rex_s_text(self):
+        secret = "no open block /Users/me/secret"
+        for bad, says in (((3, "", secret), "Rex could not do it (exit 3)"),
+                          ((4, "", secret), "Rex's server did not answer (exit 4)"),
+                          ((0, "not json"), "Rex said something ccwho cannot read"),
+                          (subprocess.TimeoutExpired("rex", 1), "Rex did not answer in 5s"),
+                          (PermissionError("/x"), "could not run Rex's command line tool (PermissionError)")):
+            with self.subTest(says):
+                calls = self.rex(fail={"session.list": bad})
+                self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0), says)
+                self.assertEqual(self.moved(calls), [])
+
+    def test_no_command_line_tool(self):
+        self.rex(binary=False)
+        self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0), "Rex's command line tool was not found")
+
+    def test_its_calls_do_not_inherit_the_pane_ccwho_runs_in(self):
+        for name in ("REX_BLOCK", "REX_SERVER", "REX_SESSION", "REX_CLIENT"):
+            old = os.environ.get(name)
+            os.environ[name] = "other"
+            self.addCleanup(lambda n=name, o=old: os.environ.pop(n, None) if o is None
+                            else os.environ.__setitem__(n, o))
+        calls = self.rex()
+        terms.focus(terms.REX, "ttys058", 5.0)
+        for method, _args, kw in calls:
+            if method != "open":
+                self.assertEqual([k for k in kw["env"] if k.startswith("REX_")], [], method)
+                self.assertIn("HOME", kw["env"])
 
 
 class TestABackgroundAskChecksTheAppInsideTheScript(unittest.TestCase):

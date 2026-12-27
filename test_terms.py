@@ -942,6 +942,63 @@ class TestARexWindowIsRaised(unittest.TestCase):
                 self.assertTrue(said.startswith(terms.WENT[1]), said)
                 self.assertEqual([m[0] for m in moved], ["client.perform", "session.focus_block", "open"])
 
+    def test_two_tabs_that_differ_in_the_mark_alone_have_one_name(self):
+        # the mark moves between the two reads: a window can carry the other's
+        testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
+        here = SeenWindows(main=["* Claude Code - work", True])
+        said, moved = self.went(here, titles={"block:a": "\u2733 Claude Code", "block:b": "* Claude Code"})
+        self.assertTrue(said.startswith(terms.WENT[1]), said)
+        self.assertEqual([m[0] for m in moved], ["client.perform", "session.focus_block", "open"])
+        for other in ("* Claude Codes", "+", ""):                                       # control
+            said, moved = self.went(here, titles={"block:a": other, "block:b": "* Claude Code"})
+            self.assertEqual((said, moved[1]), ("focused /dev/ttys058", ("raise", "main")), other)
+
+    @property
+    def TROUBLE(self):              # made when asked: the module is reloaded by other tests
+        return subprocess.TimeoutExpired("rex", 1), engine.terms._RexSaid("Rex could not do it (exit 1)")
+
+    def test_a_pane_that_does_not_say_its_name_proves_none_and_stops_no_jump(self):
+        testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
+        shown = ({"out": [self.B, True]}, {"on_select": ("out", [self.B, True])})
+        for pane in ("block:a", "block:b"):                 # another tab's, and its own
+            for trouble in self.TROUBLE:
+                for windows in shown:
+                    with self.subTest(pane=pane, trouble=type(trouble).__name__, windows=list(windows)):
+                        said, moved = self.went(SeenWindows(**windows), titles={pane: trouble})
+                        self.assertTrue(said.startswith(terms.WENT[1]), said)
+                        self.assertEqual([m[0] for m in moved],
+                                         ["client.perform", "session.focus_block", "open"])
+
+    def test_nor_does_a_session_that_went_away(self):
+        seen = SeenWindows(out=["pane q - quick-terminal", True])
+        testkit.patch(self, terms.REX, "quick_session", "none")
+        for trouble in ((1, ""), subprocess.TimeoutExpired("rex", 1)):
+            calls = self.rex(windows=3, seen=seen, other="quick-terminal",
+                             fail={("session.view", "session:s2"): trouble})
+            said = terms.focus(terms.REX, "ttys059", 5.0)
+            self.assertNotIn("Rex could not", said)
+            self.assertNotIn("did not answer", said)
+            self.assertNotIn("raise", [c[0] for c in calls])
+            self.assertIn("client.perform", [c[0] for c in calls])
+
+    def test_a_refusal_is_still_said_when_no_name_is_proven(self):
+        said, moved = self.went(SeenWindows(out=[self.B, True]), titles={"block:a": self.TROUBLE[0]},
+                                fail={"client.perform": (1, "", "code=refused")})
+        self.assertTrue(said.startswith("Rex refused"), said)
+        self.assertEqual([m[0] for m in moved], ["client.perform"])
+
+    def test_names_are_waited_for_together_and_once(self):
+        # with a tab that hangs there is still time to show the session
+        testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
+        calls = self.rex(windows=3, seen=SeenWindows(out=[self.B, True]), clock=lambda _t: time.sleep(0.02),
+                         titles={"block:a": self.TROUBLE[0]})
+        terms.focus(terms.REX, "ttys058", 5.0)
+        asked = [(c[1]["block_id"], c[2]["timeout"]) for c in calls
+                 if c[0] == "block.method" and c[1]["method"] == "title"]
+        self.assertEqual([b for b, _t in asked], ["block:b", "block:a"])        # not again after it is shown
+        self.assertLessEqual(asked[0][1], terms.REX_PANE_WAIT)
+        self.assertLess(asked[1][1], terms.REX_PANE_WAIT - 0.05)
+
     def test_two_windows_with_a_terminal_and_its_name_prove_none(self):
         testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
         said, moved = self.went(SeenWindows(one=[self.B, True], two=[self.B, True]))
@@ -1083,6 +1140,8 @@ class TestAJumpToARexPane(unittest.TestCase):
                                     for b, w in blocks.get(args["session_id"], [])]}
             if method == "block.method" and args["method"] == "title":
                 its = (titles or {}).get(args["block_id"], args["block_id"].replace("block:", "pane "))
+                if isinstance(its, BaseException):
+                    raise its
                 return {"title": its.pop(0) if isinstance(its, list) else its}
             if method == "block.method":
                 pid = pids.get(args["block_id"])

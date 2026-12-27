@@ -3410,6 +3410,8 @@ class CcwhoUi(App):
             if text.startswith(engine.terms.WENT[1]):
                 # what to do when it is not in front: read after you looked there
                 self.note, self.note_at, self.status = self.status, time.monotonic(), ""
+            elif self.note.startswith(engine.terms.WENT[1]):
+                self.note = ""          # that was about the jump before
         if latest:
             self.mark_acting("")        # it is open: stop saying it is opening
             held, self.held = self.held, None

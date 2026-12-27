@@ -2205,6 +2205,32 @@ class TestAJumpThatCannotBeChecked(UiTest):
         self.assertNotIn("went to", note)
         self.assertTrue(looked, "it is where you asked to go: the row is looked at")
 
+    async def test_the_next_one_that_landed_takes_it_away(self):
+        adapter = FakeAdapter(answer=self.ASKED)
+        app = self.app(adapter=adapter)
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.pause()
+            app.go_to(app.fleet.rows[0], app.jumps)
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            self.assertIn("not in front?", app.note)
+            adapter.answer = "focused /dev/ttys022"
+            app.go_to(app.fleet.rows[0], app.jumps)             # a click: no key clears it
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            self.assertEqual(app.note, "")
+            self.assertIn("went to", app.status)
+
+    async def test_another_warning_is_not_taken_away(self):                 # control
+        app = self.app(adapter=FakeAdapter(answer="focused /dev/ttys022"))
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.pause()
+            app.note = "could not save"
+            app.go_to(app.fleet.rows[0], app.jumps)
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            self.assertEqual(app.note, "could not save")
+
     async def test_one_that_landed_says_where_it_went(self):                # control
         status, note, looked = await self.after_enter("focused /dev/ttys022")
         self.assertIn("went to", status)

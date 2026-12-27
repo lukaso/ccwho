@@ -804,23 +804,47 @@ class TestAnAppsWindowsAreCounted(unittest.TestCase):
     """By the window server, which needs no permission for it."""
 
     def test_only_the_app_s_own_and_only_its_ordinary_windows(self):
-        testkit.patch(self, engine.terms, "_on_screen", lambda: [(510, 0), (510, 0), (510, 3), (77, 0)])
-        self.assertEqual(terms.windows_of({510}), 2)          # layer 3: the quick terminal
+        testkit.patch(self, engine.terms, "_all_windows", lambda: [
+            (510, 0, 1178, 818), (510, 0, 940, 1340), (77, 0, 800, 600),
+            (510, 3, 500, 442),                                     # the quick terminal
+            (510, 0, 1512, 33), (510, 0, 64, 64)])                  # helpers it never shows
+        self.assertEqual(terms.windows_of({510}), 2)
         self.assertEqual(terms.windows_of({510, 77}), 3)
         self.assertEqual(terms.windows_of({1}), 0)
 
-    def test_the_window_server_answers_in_pids_and_layers(self):
-        there = terms._on_screen()
+    def test_the_window_server_answers_in_pids_layers_and_sizes(self):
+        there = terms._all_windows()
         if not there:
             self.skipTest("no screen here")
-        for pid, layer in there:
+        for pid, layer, width, height in there:
             self.assertGreater(pid, 0)
             self.assertIsInstance(layer, int)
-        self.assertTrue([1 for _pid, layer in there if layer])         # the menu bar: not in layer 0
+            self.assertGreaterEqual(min(width, height), 0)
+        self.assertTrue([1 for w in there if w[1]])                     # the menu bar: not in layer 0
+        self.assertTrue([1 for w in there if min(w[2:]) > 100])
+
+    def test_a_window_not_on_the_screen_now_is_there_too(self):
+        # minimized, on another desktop, of an app that was hidden: the option
+        # that leaves those out is not asked for (review of this fix)
+        asked = []
+
+        class Lib:
+            def __getattr__(self, name):
+                fn = mock.Mock(return_value=0)
+                if name == "CGWindowListCopyWindowInfo":
+                    fn.side_effect = lambda option, window: asked.append(option) or 0
+                setattr(self, name, fn)
+                return fn
+        lib = Lib()
+        real = engine.terms.ctypes
+        testkit.patch(self, engine.terms, "ctypes", mock.Mock(wraps=real, CDLL=lambda path: lib,
+                      c_void_p=mock.Mock(in_dll=lambda lib, name: name)))
+        self.assertIsNone(terms._all_windows())
+        self.assertEqual([option & 1 for option in asked], [0])         # kCGWindowListOptionOnScreenOnly
 
     def test_what_cannot_be_asked_is_none(self):
         testkit.patch(self, engine.terms, "_CORE_GRAPHICS", "/nowhere/CoreGraphics")
-        self.assertIsNone(terms._on_screen())
+        self.assertIsNone(terms._all_windows())
         self.assertIsNone(terms.windows_of({510}))
 
 

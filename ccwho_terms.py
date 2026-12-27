@@ -576,13 +576,16 @@ end run
 # how focus() says that it went there: it is in front, or - when nothing says
 # which window is (Rex, with several) - it was asked for
 WENT = ("focused ", "asked Rex for ")
+WINDOW_SIZE = 100       # points: Rex's helper windows are 30 to 64 high (1.0.2)
 _CORE_GRAPHICS = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
 _CORE_FOUNDATION = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
 
 
-def _on_screen():
-    """(pid, layer) of each window on the screen, by the window server's word -
-    no permission is needed for that much - or None when it cannot be asked."""
+def _all_windows():
+    """(pid, layer, width, height) of each window, by the window server's word -
+    no permission is needed for that much - or None when it cannot be asked.
+    Not only those on the screen: one that is minimized, or on another desktop,
+    is a window its app may have to show."""
     ref, number = ctypes.c_void_p, 4                    # kCFNumberSInt64Type
     try:
         cg, cf = ctypes.CDLL(_CORE_GRAPHICS), ctypes.CDLL(_CORE_FOUNDATION)
@@ -592,12 +595,13 @@ def _on_screen():
                 (cf.CFArrayGetValueAtIndex, ref, [ref, ctypes.c_long]),
                 (cf.CFDictionaryGetValue, ref, [ref, ref]),
                 (cf.CFNumberGetValue, ctypes.c_bool, [ref, ctypes.c_long, ref]),
+                (cg.CGRectMakeWithDictionaryRepresentation, ctypes.c_bool, [ref, ref]),
                 (cf.CFRelease, None, [ref])):
             fn.restype, fn.argtypes = gives, takes
-        keys = [ref.in_dll(cg, name) for name in ("kCGWindowOwnerPID", "kCGWindowLayer")]
+        owner, layer, bounds = (ref.in_dll(cg, "kCGWindow" + name) for name in ("OwnerPID", "Layer", "Bounds"))
     except (OSError, AttributeError, ValueError):
         return None
-    listed = cg.CGWindowListCopyWindowInfo(1 | 16, 0)   # on the screen, without the desktop
+    listed = cg.CGWindowListCopyWindowInfo(16, 0)       # all of them, without the desktop
     if not listed:
         return None
 
@@ -606,18 +610,26 @@ def _on_screen():
         if held:
             cf.CFNumberGetValue(held, number, ctypes.byref(out))
         return out.value
+
+    def size(window):
+        held, rect = cf.CFDictionaryGetValue(window, bounds), (ctypes.c_double * 4)()   # a CGRect
+        if held:
+            cg.CGRectMakeWithDictionaryRepresentation(held, rect)
+        return rect[2], rect[3]
     try:
-        return [tuple(value(cf.CFArrayGetValueAtIndex(listed, i), key) for key in keys)
-                for i in range(cf.CFArrayGetCount(listed))]
+        return [(value(w, owner), value(w, layer), *size(w)) for w in
+                (cf.CFArrayGetValueAtIndex(listed, i) for i in range(cf.CFArrayGetCount(listed)))]
     finally:
         cf.CFRelease(listed)
 
 
 def windows_of(pids):
-    """How many ordinary windows these processes have on the screen, or None
-    when nothing says."""
-    there = _on_screen()
-    return None if there is None else sum(1 for pid, layer in there if pid in pids and layer == 0)
+    """How many ordinary windows these processes have, or None when nothing
+    says. An app also has some it never shows, as thin as a menu bar."""
+    there = _all_windows()
+    return None if there is None else sum(
+        1 for pid, layer, width, height in there
+        if pid in pids and layer == 0 and min(width, height) > WINDOW_SIZE)
 
 
 REX_CLI = os.path.expanduser("~/Library/Application Support/com.superlogical.rex/RexServer/"

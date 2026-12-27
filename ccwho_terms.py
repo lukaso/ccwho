@@ -683,10 +683,14 @@ class _AppWindows:
                 look += self._list(element, "AXChildren")
         return False
 
+    def _constant(self, name):
+        return ctypes.c_void_p.in_dll(self.cf, name)
+
     def bring_up(self, window):
+        """Out of the Dock when it is there, and before the app's other windows."""
+        self.ax.AXUIElementSetAttributeValue(window, self._name("AXMinimized"), self._constant("kCFBooleanFalse"))
         self.ax.AXUIElementPerformAction(window, self._name("AXRaise"))
-        self.ax.AXUIElementSetAttributeValue(window, self._name("AXMain"),
-                                             ctypes.c_void_p.in_dll(self.cf, "kCFBooleanTrue"))
+        self.ax.AXUIElementSetAttributeValue(window, self._name("AXMain"), self._constant("kCFBooleanTrue"))
 
     def in_front(self, window):
         """Is it the one the app has in front of its others?"""
@@ -1078,37 +1082,62 @@ class Rex(App):
             raise trouble[0]
         return found[0] if found else None
 
-    def _window(self, windows, session, block_id, end):
-        """The window that shows the tab whose focused pane is `block_id`, or None.
+    def _window(self, windows, session, tab, block_id, end):
+        """The window that shows `tab`, whose focused pane is `block_id`: None when
+        there is none (yet), False when nothing proves which it is.
+
         Rex names a window after that pane and the session. One that only says
-        that the tab is open in another window has the same name, and no terminal."""
-        if windows is None:
-            return None
-        title = self._call(end, "block.method", {"session_id": session["session_id"],
-                                                 "block_id": block_id, "method": "title"}).get("title")
-        name = f"{title} - {session.get('label')}"
-        return next((w for w, its in windows.titles() if title and its == name
-                     and windows.shows_a_terminal(w)), None)
+        that the tab is open in another window has the same name, and no
+        terminal. Two tabs can have one name too: two new sessions."""
+        def title(block, of=session["session_id"]):
+            try:
+                return self._call(end, "block.method", {"session_id": of, "block_id": block,
+                                                        "method": "title"}).get("title") or ""
+            except _RexSaid as ex:
+                if ex.gone:
+                    return ""
+                raise
+        its = title(block_id)
+        name = f"{its} - {session.get('label')}"
+        found = [w for w, said in windows.titles() if its and said == name and windows.shows_a_terminal(w)]
+        if len(found) != 1:
+            return False if found else None
+        same = [s["session_id"] for s in self._call(end, "session.list").get("sessions") or []
+                if s.get("label") == session.get("label")]
+        others = [(w["focused_block_id"], sid) for sid in same
+                  for w in self._call(end, "session.view", {"session_id": sid}).get("windows") or []
+                  if w.get("window_id") != tab and w.get("focused_block_id")]
+        with concurrent.futures.ThreadPoolExecutor(8) as pool:
+            return False if its in pool.map(lambda other: title(*other), others) else found[0]
 
     @staticmethod
     def _soon(end, ask):
-        """What ask() answers once it answers something, within REX_TAB_WAIT."""
+        """What ask() answers once that is not None, within REX_TAB_WAIT."""
         until = min(end, time.monotonic() + REX_TAB_WAIT)
         while True:
             said = ask()
-            if said or time.monotonic() >= until:
+            if said is not None or time.monotonic() >= until:
                 return said
             time.sleep(0.05)
 
+    def _shown_in(self, windows, session, tab, end):
+        """The window that shows the tab now, by the pane it has in front. Read
+        twice: Claude Code changes the mark before its title as it works."""
+        window = None
+        for _again in range(2):
+            tabs = self._call(end, "session.view", {"session_id": session["session_id"]}).get("windows") or []
+            now = next((w.get("focused_block_id") for w in tabs if w.get("window_id") == tab), None)
+            window = self._window(windows, session, tab, now, end) if now else None
+            if window is not None:
+                break
+        return window
+
     def jump(self, device, deadline):
+        hint = (f"{WENT[1]}{device} - not in front? Look in Rex's main window, and click"
+                " Go to Window if you see it there")
+
         def go(end):
             table, rows = self._processes(end)
-            client = self._app_client(table, end)
-            app = next(iter(self.pids_in(table)))
-            with app_windows(app, end) as windows:
-                return there(table, rows, client, windows, end)
-
-        def there(table, rows, client, windows, end):
             pid = self.owners_in(table, rows).get(short_tty_full(device))
             pane = self._pane(pid, end) if pid else None
             if pane is None:
@@ -1116,37 +1145,44 @@ class Rex(App):
             session, block = pane
             if session.get("label") == self.quick_session:
                 return "it is in Rex's quick terminal - open that"
+            client, apps = self._app_client(table, end), self.pids_in(table)
+            with app_windows(min(apps), end) as windows:
+                return there(client, apps, session, block["window_id"], block["block_id"], windows, end)
+
+        def there(client, apps, session, tab, block_id, windows, end):
             sid = session["session_id"]
-            window = None
-            if windows is not None:         # the tab, by the pane it has in front now
-                tabs = self._call(end, "session.view", {"session_id": sid}).get("windows") or []
-                now = next((w.get("focused_block_id") for w in tabs
-                            if w.get("window_id") == block["window_id"]), None)
-                window = self._window(windows, session, now, end) if now else None
-            if window is None:
+            window = self._shown_in(windows, session, tab, end) if windows is not None else None
+            asked = not window
+            if asked:
                 # first what can be refused: then nothing has moved
-                self._show(client, sid, block["window_id"], end)
-            self._call(end, "session.focus_block", {"session_id": sid, "block_id": block["block_id"]})
-            if window is None and windows is not None:
-                window = self._soon(end, lambda: self._window(windows, session, block["block_id"], end))
-            if window is not None:
-                windows.bring_up(window)
-            behind = self._front(end)
-            if behind:
-                return f"Rex has it, but {behind}"
-            view = self._call(end, "session.view", {"session_id": sid})
-            front = next((w.get("focused_block_id") for w in view.get("windows") or []
-                          if w.get("window_id") == view.get("active_window_id")), None)
-            if front != block["block_id"]:
-                return f"asked for {device} but landed on another pane"
-            if window is not None and self._soon(end, lambda: windows.in_front(window)):
-                return f"focused {device}"
+                self._show(client, sid, tab, end)
+            try:
+                self._call(end, "session.focus_block", {"session_id": sid, "block_id": block_id})
+                if asked and windows is not None:       # it leaves time for what comes after
+                    window = self._soon(end - 1.0, lambda: self._window(windows, session, tab, block_id, end))
+                if window:
+                    windows.bring_up(window)
+                behind = self._front(end)
+                if behind:
+                    return f"Rex has it, but {behind}"
+                view = self._call(end, "session.view", {"session_id": sid})
+                front = next((w.get("focused_block_id") for w in view.get("windows") or []
+                              if w.get("window_id") == view.get("active_window_id")), None)
+                if front != block_id:
+                    return f"asked for {device} but landed on another pane"
+                if window:
+                    if self._soon(end - 1.0, lambda: windows.in_front(window) or None):
+                        return f"focused {device}"
+                    if not asked:                       # for its notice, which the hint is about
+                        self._show(client, sid, tab, end)
+                    return hint
+            except subprocess.TimeoutExpired:
+                if windows is None or not asked:
+                    raise
+                return hint                             # Rex took the request
             # a tab pulled out into a window of its own is not brought to the front,
             # nor is the main window over that one - and Rex does not say so
-            if (windows_of(self.pids_in(table)) or 0) > 1:
-                return (f"{WENT[1]}{device} - not in front? Look in Rex's main window, and click"
-                        " Go to Window if you see it there")
-            return f"focused {device}"
+            return hint if (windows_of(apps) or 0) > 1 else f"focused {device}"
         said, trouble = self._within(deadline, go)
         return trouble or said
 

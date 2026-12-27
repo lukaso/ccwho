@@ -63,8 +63,8 @@ and `doctor` - and knows the sessions in Terminal.app's tabs:
   brings that tab to the front;
 - a new window - to attach a background session, or to reopen one - opens in the
   app the session was last in; with nothing to say which, in the app ccwho runs in,
-  else in one that runs (iTerm2 first), else in iTerm2 if it is installed, else in
-  Terminal.app;
+  else in one that runs (iTerm2 first, [Rex](#rex) last), else in iTerm2 if it is
+  installed, else in Terminal.app;
 - `ccwho save` records which app each session was in, and `restore --open` reopens
   each in that app.
 
@@ -115,18 +115,27 @@ first. From then on `ccwho doctor` checks the iTerm2 steps too.
 ccwho runs in a Rex pane, and a session in a Rex pane has a window to go to: Enter
 (or `ccwho open`) shows its Rex session, tab and pane, and brings Rex to the front.
 
-**Turn on Remote Control in Rex: Settings > General.** Rex refuses to show a pane for
-another program without it, and only you can turn it on. While it is off, ccwho says
-so and nothing moves. ccwho asks Rex with Rex's own command line tool, not by Apple
-Event, so macOS shows no Automation prompt.
+**Turn on Remote Control in Rex: Settings > General.** Rex refuses to show a pane or
+open a tab for another program without it, and only you can turn it on. While it is off,
+ccwho says so and nothing moves. ccwho asks Rex with Rex's own command line tool, not by
+Apple Event, so macOS shows no Automation prompt.
+
+A new window - to attach a background session, or to reopen one - is a new tab in the
+session Rex shows. ccwho opens it in Rex when the session was last saved there, or when
+nothing says where it was and you run ccwho in Rex. `restore --open` puts all of Rex's
+sessions in one Rex session, a tab each, and not in the tabs they had.
+
+**After a restart, Rex resumes the Claude Code sessions its panes ran, by itself.** Until
+each one runs, nothing shows that it will, and a session resumed twice has two processes
+on it. So ccwho reopens no session for 60 seconds after Rex's server starts, and leaves
+one it last saved in Rex alone while Rex does not run. It says what to do, and how long
+to wait. After that, `ccwho restore --open` opens the ones Rex did not bring back.
 
 **Known limits.**
 
-- ccwho opens no window in Rex yet. A background session you attach, or a session you
-  reopen, opens in iTerm2 or Terminal.app, also when it was in Rex before.
-- After a restart, let Rex finish first: it can resume its Claude Code sessions by
-  itself. Then run `ccwho ls`, and only then `ccwho restore --open`: a session resumed
-  twice has two processes on it.
+- After a restart, open Rex before you restore. A session you moved into Rex after the
+  last save (one is made every 15 minutes) is still saved under the app it was in before:
+  while Rex does not run, ccwho cannot know that Rex will resume it.
 - A session in Rex's quick terminal is not brought to the front. ccwho says where it
   is, and you open the quick terminal.
 - The rows show Claude Code's own title, not the name of the Rex tab.
@@ -783,7 +792,7 @@ prompt, and clears a half-typed line there first. Every other terminal session -
 one whose pane closed before the write - opens in a new window, as before. `restore --check`
 says how many of the saved panes are open now. A session saved from a Terminal.app
 tab reopens in a new Terminal.app window ([#30](https://github.com/lukaso/ccwho/issues/30)),
-and one saved from a Rex pane in a new iTerm2 or Terminal.app window ([Rex](#rex)).
+and one saved from a Rex pane in a new Rex tab ([Rex](#rex)).
 
 The pane comes from iTerm2 when it answers, and from the session's own process when
 it does not: iTerm2 puts `ITERM_SESSION_ID=w0t1p2:<pane id>` in every pane it starts,

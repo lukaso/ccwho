@@ -12,7 +12,9 @@ froze iTerm2 on 2026-09-29: see the gate below.
 """
 from __future__ import annotations
 
+import calendar
 import concurrent.futures
+import contextlib
 import fcntl
 import functools
 import json
@@ -60,8 +62,9 @@ class App:
     # the shells in its tabs live on when it quits (iTerm2's session daemon):
     # a launch cut off by its quit may still start what it opened
     shells_outlive_it = False
-    # ccwho can open a window in it that runs a command
-    opens_windows = True
+    # told by its own command line tool, not by an osascript: a caller that
+    # starts sessions in it must know tabs() and type_line()
+    by_tool = False
 
     def is_app(self, name):
         """Is a process of this name (ucomm: the kernel's name for the
@@ -124,6 +127,40 @@ class App:
         True, False, or None when that could not be told."""
         return True
 
+    def on_disk(self):
+        """installed(), looked up: where it is put, then Spotlight by its bundle
+        id - never AppleScript, which would start it. None when Spotlight could not answer: that is not
+        "not installed" (review 2 of slices 2-3)."""
+        if any(os.path.isdir(os.path.expanduser(p)) for p in APP_PATHS.get(self.key, ())):
+            return True
+        try:
+            found = subprocess.run(["mdfind", "kMDItemCFBundleIdentifier == '%s'" % self.bundle_id],
+                                   capture_output=True, text=True, errors="replace", timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return bool(found.stdout.strip()) if found.returncode == 0 else None
+
+    def present(self):
+        """installed(), for a caller that also knows an app told by_tool."""
+        return self.installed()
+
+    def resuming(self, saved):
+        """Why a session is not to be reopened now: this app may still resume it
+        itself, and then two run on one transcript. "" when it will not.
+        `saved`: this app is the one it is known to have been in."""
+        return ""
+
+    def open_window(self, cmd, deadline):
+        """open_window() for this app: "" or what went wrong."""
+        try:
+            done = subprocess.run(["osascript", "-e", self.run_script(cmd)], capture_output=True,
+                                  text=True, errors="replace", timeout=deadline)
+        except subprocess.TimeoutExpired:
+            return f"{self.label} did not answer in {deadline:g}s"
+        except OSError as ex:
+            return f"could not reach {self.label} ({type(ex).__name__})"
+        return f"could not open a window - {self.trouble(done.returncode, done.stderr)}" if done.returncode else ""
+
     def jump_args(self, device):
         """osascript's arguments that bring the tab showing `device` (/dev/ttysNNN)
         to the front: a script that takes the device as its argument - never
@@ -169,17 +206,7 @@ class ITerm2(App):
     term_program, bundle_id = "iTerm.app", "com.googlecode.iterm2"
 
     def installed(self):
-        """Where it is put, then Spotlight by its bundle id - never AppleScript,
-        which would start it. None when Spotlight could not answer: that is not
-        "not installed" (review 2 of slices 2-3)."""
-        if any(os.path.isdir(os.path.expanduser(p)) for p in APP_PATHS.get(self.key, ())):
-            return True
-        try:
-            found = subprocess.run(["mdfind", "kMDItemCFBundleIdentifier == '%s'" % self.bundle_id],
-                                   capture_output=True, text=True, errors="replace", timeout=5)
-        except (OSError, subprocess.SubprocessError):
-            return None
-        return bool(found.stdout.strip()) if found.returncode == 0 else None
+        return self.on_disk()
 
     def is_app(self, name):
         return name == "iTerm2"                   # whatever the bundle is called
@@ -548,15 +575,23 @@ REX_CLI = os.path.expanduser("~/Library/Application Support/com.superlogical.rex
 
 
 REX_PANE_WAIT = 1.5             # one pane that never answers does not use up a jump
+# its New Tab says yes before the tab is there, and `open` before Rex is in
+# front (0.3 s each, measured)
+REX_TAB_WAIT = 3.0
+_FRONT_PID = re.compile(r'\bpid"?\s*=\s*(\d+)')
+# Rex resumes what its panes ran: 4 s after its server's start, measured on an
+# idle Mac; a Mac that has just started is slower
+REX_RESUMES = 60.0
 
 
 class _RexSaid(Exception):
     """A call to Rex that gave no answer; its text is what a screen can show.
-    `gone`: what was asked about is not there (any more)."""
+    `gone`: what was asked about is not there (any more). `down`: its server
+    was not reached. `here`: False when the app has no place for it now."""
 
-    def __init__(self, text, gone=False):
+    def __init__(self, text, gone=False, down=False, here=True):
         super().__init__(text)
-        self.gone = gone
+        self.gone, self.down, self.here = gone, down, here
 
 
 class Rex(App):
@@ -572,9 +607,10 @@ class Rex(App):
     key, label, term_program, bundle_id = "rex", "Rex", "rex", "com.superlogical.rex"
     ask_only_for_sessions = True
     shells_outlive_it = True
-    opens_windows = False
+    by_tool = True
     quick_session = "quick-terminal"
     terminal_block = "com.superlogical.terminal"
+    shell = {"block": {"flavor": "com.superlogical.terminal.shell"}}
 
     def is_app(self, name):
         return name == "Rex"
@@ -588,17 +624,21 @@ class Rex(App):
                                   if not (row[0] and self.is_host(row[2]))}, rows)
 
     def installed(self):
-        """False: a saved record that names Rex names no app to open a window
-        in. opens_windows says so too, but a list opened before Rex was known
-        keeps its old ccwho.py, whose rule for such a record asks only this."""
+        """False, for a list opened before by_tool: it keeps its old ccwho.py,
+        which would send an osascript to whatever this says is here."""
         return False
+
+    def present(self):
+        """The app, not its tool: that may be missing while a new version of it
+        is put there - and a session it had must not open elsewhere then."""
+        return self.on_disk()
 
     def titles(self, timeout=5.0, procs=None):
         """None of its own: a row shows Claude Code's title."""
         return {}
 
     def open_script(self, items):
-        """Nothing: a restore opens no window in it (opens_windows)."""
+        """Nothing: no osascript opens a tab in it (by_tool)."""
         return ""
 
     def _run(self, argv, end, **kw):
@@ -622,13 +662,14 @@ class Rex(App):
         except OSError as ex:
             raise _RexSaid(f"could not run Rex's command line tool ({type(ex).__name__})") from None
         if done.returncode == 4:
-            raise _RexSaid("Rex's server did not answer (exit 4)")
+            raise _RexSaid("Rex's server did not answer (exit 4)", down=True)
         if done.returncode and "code=refused" in (done.stderr or ""):
             raise _RexSaid("Rex refused - turn on Remote Control in Rex: Settings > General"
                            if "Remote Control" in done.stderr else
                            "Rex refused to show it - open a Rex window, then try again")
         if done.returncode:
-            raise _RexSaid(f"Rex could not do it (exit {done.returncode})", gone=done.returncode == 3)
+            raise _RexSaid(f"Rex could not do it (exit {done.returncode})", gone=done.returncode == 3,
+                           here="code=not_supported" not in (done.stderr or ""))
         try:
             said = json.loads(done.stdout)
         except ValueError:
@@ -637,8 +678,8 @@ class Rex(App):
             raise _RexSaid("Rex said something ccwho cannot read")
         return said
 
-    def _on_tty(self, device, end):
-        """(the first process of the pane on `device`, the app's processes)."""
+    def _processes(self, end):
+        """The process table, as owners_in() takes it."""
         done = self._run(["ps", "-Ao", "pid=,ppid=,tty=,uid=,ucomm="], end)
         table, rows = {}, []
         for line in done.stdout.splitlines():
@@ -648,7 +689,184 @@ class Rex(App):
                 rows.append((f[0], int(f[1]) if f[1].isdigit() else -1, ""))
         if done.returncode or not table:
             raise _RexSaid("could not read the process list (ps)")
-        return self.owners_in(table, rows).get(short_tty_full(device)), self.pids_in(table)
+        return table, rows
+
+    def _app_client(self, table, end):
+        """The app on this Mac, as Rex's server names it."""
+        apps = self.pids_in(table)
+        client = next((c["client_id"] for c in self._call(end, "client.list").get("clients") or []
+                       if (c.get("info") or {}).get("kind") == "app"
+                       and (c.get("principal") or {}).get("pid") in apps), None)
+        if client is None:
+            raise _RexSaid("Rex is not open - open it, then try again")
+        return client
+
+    def _show(self, client, session, window, end):
+        self._call(end, "client.perform", {
+            "client_id": client, "action": "session.select",
+            "args": {"session_id": session, "window_id": window}})
+
+    def _within(self, deadline, do):
+        """(do(end), "") - or (None, why not): every way Rex fails, in words."""
+        try:
+            return do(time.monotonic() + deadline), ""
+        except subprocess.TimeoutExpired:
+            return None, f"{self.label} did not answer in {deadline:g}s"
+        except _RexSaid as ex:
+            return None, str(ex)
+        except OSError as ex:
+            return None, f"could not reach {self.label} ({type(ex).__name__})"
+        except (LookupError, TypeError, AttributeError, ValueError):
+            return None, "Rex said something ccwho cannot read"
+
+    def resuming(self, saved, deadline=5.0):
+        """After its server starts, Rex resumes the Claude Code sessions its
+        panes ran - and until each runs, neither Rex nor ps says that it will.
+        So nothing is reopened for REX_RESUMES from that start: a session moved
+        to Rex since the last save is known by another app's name. One known to
+        be Rex's (`saved`) also waits while Rex does not run, or cannot be
+        asked; that stops no one who has Rex and does not use it."""
+        if not saved and not os.path.isfile(REX_CLI):
+            return ""
+        wait = int(REX_RESUMES)
+
+        def ask(end):
+            try:
+                started = self._call(end, "server.status")["started_at"]
+            except _RexSaid as ex:
+                if ex.down and saved:
+                    return ("Rex does not run, and may resume it itself when it starts"
+                            f" - open Rex, then try again in {wait} s")
+                raise
+            began = calendar.timegm(time.strptime(started[:19], "%Y-%m-%dT%H:%M:%S"))
+            up = max(0, int(time.time() - began))
+            return (f"Rex started {up} s ago and may resume it itself - try again in {wait - up} s"
+                    if up < wait else "")
+        said, trouble = self._within(deadline, ask)
+        if trouble:
+            return f"could not tell whether Rex resumes it itself ({trouble})" if saved else ""
+        return said
+
+    def _terminals(self, end):
+        """Every terminal in a tab: its block -> its session. All or an error: a
+        tab in a session that could not be read would look new later."""
+        def blocks(sid):
+            try:
+                return sid, self._call(end, "session.list_blocks", {"session_id": sid}).get("blocks") or []
+            except _RexSaid as ex:
+                if ex.gone:                     # closed since it was listed
+                    return sid, []
+                raise
+        sids = [s["session_id"] for s in self._call(end, "session.list").get("sessions") or []]
+        with concurrent.futures.ThreadPoolExecutor(8) as pool:
+            return {b["block_id"]: sid for sid, found in pool.map(blocks, sids) for b in found
+                    if b.get("window_id") and b.get("creator_name") == self.terminal_block}
+
+    @contextlib.contextmanager
+    def _one_tab_at_a_time(self, end):
+        """One ccwho at a time looks for its new tab: of two, one would take the
+        other's for its own, and type into it."""
+        os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+        fd = os.open(os.path.join(STATE_DIR, "rex-tab.lock"), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        try:
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= end:
+                        raise _RexSaid("another ccwho is opening a tab in Rex - try again") from None
+                    time.sleep(0.05)
+            yield
+        finally:
+            os.close(fd)
+
+    def _new_tab(self, end):
+        with self._one_tab_at_a_time(end):
+            return self._make_tab(end)
+
+    def _make_tab(self, end):
+        """(session, block) of a new tab with a shell in it: in the session the
+        app shows - only the app knows which, so its own New Tab makes it, and
+        what is there after it and was not before is the tab. Behind another
+        app it opens a new window instead: it is brought to the front first.
+        Where it has no place for a tab, in a new session."""
+        table = self._processes(end)[0]
+        client, before = self._app_client(table, end), self._terminals(end)
+        try:                    # what can be refused is asked before the screen moves
+            self._call(end, "client.perform", {"client_id": client, "action": "session.refresh"})
+        except _RexSaid as ex:
+            if ex.here:
+                raise
+        behind = self._front(end) or self._not_in_front(self.pids_in(table), end)
+        if behind:
+            raise _RexSaid(behind)
+        try:
+            self._call(end, "client.perform", {"client_id": client, "action": "client.tab.new"})
+        except _RexSaid as ex:
+            if ex.here:
+                raise
+            made = self._call(end, "session.create", {"initial_windows": [{"layout": self.shell}]})
+            tab = made["initial_windows"][0]
+            try:
+                self._show(client, made["session_id"], tab["window_id"], end)
+            except (_RexSaid, subprocess.TimeoutExpired):
+                # nobody would see it, or end it
+                with contextlib.suppress(_RexSaid, subprocess.TimeoutExpired):
+                    self._call(end, "session.destroy", {"session_id": made["session_id"]})
+                raise
+            return made["session_id"], tab["block_ids"][0]
+        until = min(end, time.monotonic() + REX_TAB_WAIT)
+        while time.monotonic() < until:
+            new = [(sid, b) for b, sid in self._terminals(end).items() if b not in before]
+            if len(new) == 1:
+                return new[0]
+            if new:
+                raise _RexSaid("two tabs opened in Rex at once - try again")
+            time.sleep(0.05)
+        raise _RexSaid("Rex opened no new tab")
+
+    def tabs(self, count, deadline):
+        """`count` new tabs, each with a shell in it, all in one session:
+        ([(session, block)], why there are fewer, or ""). Nothing runs in them
+        yet: type_line()."""
+        made = []
+
+        def make(end):
+            made.append(self._new_tab(end))
+            while len(made) < count:
+                tab = self._call(end, "session.new_window", {
+                    "session_id": made[0][0], "layout": self.shell, "focus": False})
+                made.append((made[0][0], tab["block_ids"][0]))
+        return made, self._within(deadline, make)[1]
+
+    def _type(self, tab, line, end):
+        self._call(end, "block.method", {"session_id": tab[0], "block_id": tab[1], "method": "write",
+                                         "args": {"data": line + "\n"}})
+
+    def type_line(self, tab, line, deadline):
+        """Type a line into a new tab's shell, which reads it once it is up: ""
+        or what went wrong - and then it may have been typed all the same."""
+        return self._within(deadline, lambda end: self._type(tab, line, end))[1]
+
+    def _front(self, end):
+        opened = self._run(["open", "-b", self.bundle_id], end)
+        return (f"macOS did not bring Rex to the front (open exit {opened.returncode})"
+                if opened.returncode else "")
+
+    def _not_in_front(self, pids, end):
+        """Wait until macOS says the app is in front: "", or that it is not."""
+        until = min(end, time.monotonic() + REX_TAB_WAIT)
+        while time.monotonic() < until:
+            asn = self._run(["lsappinfo", "front"], end).stdout.strip()
+            said = _FRONT_PID.search(self._run(["lsappinfo", "info", "-only", "pid", asn], end).stdout)
+            if said and int(said.group(1)) in pids:
+                return ""
+            time.sleep(0.05)
+        return "macOS did not bring Rex to the front"
+
+    def open_window(self, cmd, deadline):
+        return self._within(deadline, lambda end: self._type(self._new_tab(end), cmd, end))[1]
 
     def _pane(self, pid, end):
         """(session, its pane) whose first process is `pid`, by Rex's own word -
@@ -685,43 +903,29 @@ class Rex(App):
         return found[0] if found else None
 
     def jump(self, device, deadline):
-        end = time.monotonic() + deadline
-        try:
-            pid, apps = self._on_tty(device, end)
+        def go(end):
+            table, rows = self._processes(end)
+            pid = self.owners_in(table, rows).get(short_tty_full(device))
             pane = self._pane(pid, end) if pid else None
             if pane is None:
                 return f"not found: {device}"
             session, block = pane
             if session.get("label") == self.quick_session:
                 return "it is in Rex's quick terminal - open that"
-            client = next((c["client_id"] for c in self._call(end, "client.list").get("clients") or []
-                           if (c.get("info") or {}).get("kind") == "app"
-                           and (c.get("principal") or {}).get("pid") in apps), None)
-            if client is None:
-                return "Rex is not open - open it, then try again"
-            sid, window = session["session_id"], block["window_id"]
+            sid = session["session_id"]
             # first what can be refused: then nothing has moved
-            self._call(end, "client.perform", {
-                "client_id": client, "action": "session.select",
-                "args": {"session_id": sid, "window_id": window}})
+            self._show(self._app_client(table, end), sid, block["window_id"], end)
             self._call(end, "session.focus_block", {"session_id": sid, "block_id": block["block_id"]})
-            opened = self._run(["open", "-b", self.bundle_id], end)
-            if opened.returncode:
-                return (f"Rex has it, but macOS did not bring Rex to the front"
-                        f" (open exit {opened.returncode})")
+            behind = self._front(end)
+            if behind:
+                return f"Rex has it, but {behind}"
             view = self._call(end, "session.view", {"session_id": sid})
             front = next((w.get("focused_block_id") for w in view.get("windows") or []
                           if w.get("window_id") == view.get("active_window_id")), None)
-        except subprocess.TimeoutExpired:
-            return f"{self.label} did not answer in {deadline:g}s"
-        except _RexSaid as ex:
-            return str(ex)
-        except OSError as ex:
-            return f"could not reach {self.label} ({type(ex).__name__})"
-        except (KeyError, TypeError, AttributeError):
-            return "Rex said something ccwho cannot read"
-        return (f"focused {device}" if front == block["block_id"]
-                else f"asked for {device} but landed on another pane")
+            return (f"focused {device}" if front == block["block_id"]
+                    else f"asked for {device} but landed on another pane")
+        said, trouble = self._within(deadline, go)
+        return trouble or said
 
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -732,18 +936,27 @@ APPS = (ITERM2, TERMINAL, REX)
 
 
 # where an app is installed, looked at before Spotlight (App.installed)
-APP_PATHS = {"iterm2": ["/Applications/iTerm.app", "~/Applications/iTerm.app"]}
+APP_PATHS = {"iterm2": ["/Applications/iTerm.app", "~/Applications/iTerm.app"],
+             "rex": ["/Applications/Rex.app", "~/Applications/Rex.app"]}
 
 
-def default_app(env, snapshot=None, installed=None):
+def resuming(app):
+    """Why a session about to be opened in `app` - the one it was saved in, or
+    where you are - is not to be opened now, or "": an app may still resume it
+    itself (App.resuming), and not only this one."""
+    return next((why for a in APPS for why in [a.resuming(a.key == app.key)] if why), "")
+
+
+def default_app(env, snapshot=None, installed=None, by_tool=False):
     """The app a new window opens in when nothing says which (D6): the terminal
     ccwho runs in (TERM_PROGRAM); with none - a link click - an app of ours
     that runs, iTerm2 first; with none running, iTerm2 when it is installed,
     else Terminal.app. `snapshot()` gives the process table, and is called
     only when TERM_PROGRAM does not decide (a restore passes its batch's one
     table); default app_snapshot. `installed(app)` is App.installed, or a
-    caller's memo of it for a batch."""
-    apps = [app for app in APPS if app.opens_windows]
+    caller's memo of it for a batch. `by_tool`: the caller can open one in an
+    app told by its own tool; one that does not say so is never given it."""
+    apps = [app for app in APPS if by_tool or not app.by_tool]
     by_name = {app.term_program: app for app in apps if app.term_program}
     here = by_name.get((env or {}).get("TERM_PROGRAM", ""))
     if here is not None:
@@ -759,16 +972,7 @@ def open_window(app, cmd, deadline):
     """A new window of `app` running `cmd` - something you do: asked directly,
     with a deadline. "" when it opened, else what went wrong (osascript's code,
     never its text)."""
-    if not app.opens_windows:
-        return f"ccwho cannot open a window in {app.label} yet"
-    try:
-        done = subprocess.run(["osascript", "-e", app.run_script(cmd)], capture_output=True,
-                              text=True, errors="replace", timeout=deadline)
-    except subprocess.TimeoutExpired:
-        return f"{app.label} did not answer in {deadline:g}s"
-    except OSError as ex:
-        return f"could not reach {app.label} ({type(ex).__name__})"
-    return f"could not open a window - {app.trouble(done.returncode, done.stderr)}" if done.returncode else ""
+    return app.open_window(cmd, deadline)
 
 
 # ------------------------------------------------- typing into a prompt

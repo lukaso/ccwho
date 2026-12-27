@@ -11,6 +11,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import threading
 import time
 import unittest
@@ -418,21 +419,322 @@ class TestRexIsABackend(unittest.TestCase):
         testkit.patch(self, engine.terms, "ask", lambda *a, **k: self.fail("asked Rex by Apple Event"))
         self.assertEqual(terms.titles_cached({}, procs=self.tables()[1], apps=[terms.REX]), {})
 
-    def test_no_new_window_opens_in_it_yet(self):
-        # it cannot be told to open one: where you are, or what runs, is another app
+    def test_a_new_window_opens_in_it_only_for_a_caller_that_can(self):
+        # a list opened before keeps its old ccwho.py, which sends every app an
+        # osascript: it never says `by_tool`, and is never given Rex
         p = self.tables()[1]
-        self.assertIs(terms.default_app({"TERM_PROGRAM": "rex"}, lambda: p, lambda app: True), terms.ITERM2)
+        here = {"TERM_PROGRAM": "rex"}
+        self.assertIs(terms.default_app(here, lambda: p, lambda app: True, by_tool=True), terms.REX)
+        self.assertIs(terms.default_app({}, lambda: p, lambda app: False, by_tool=True), terms.REX)   # it runs
+        self.assertIs(terms.default_app(here, lambda: p, lambda app: True), terms.ITERM2)
         self.assertIs(terms.default_app({}, lambda: p, lambda app: False), terms.TERMINAL)
-        self.assertEqual(terms.REX.open_script([]), "")         # a restore walks every app
-
-    def test_a_list_from_before_rex_opens_nothing_in_it(self):
-        # an open list reloads this module and never ccwho.py: its own rule for a
-        # saved record knows no opens_windows, only "is it on this Mac" - and what
-        # it then opens must say so, not raise in the list's worker (review 1)
         self.assertIs(terms.REX.installed(), False)
+        self.assertEqual(terms.REX.open_script([(None, "claude")]), "")
+
+    def test_an_app_that_runs_before_it_in_the_order_is_first(self):     # control
+        p = self.tables()[1] + self.procs((100, "??", self.ME, "iTerm2"))
+        self.assertIs(terms.default_app({}, lambda: p, lambda app: True, by_tool=True), terms.ITERM2)
+
+    def test_it_is_on_this_mac_when_the_app_is(self):
+        # the app: its tool may be missing while it is replaced by a newer one,
+        # and then a session of its is not to go elsewhere (review of phase 3)
+        testkit.patch(self, engine.terms, "REX_CLI", "/nowhere/rex")
+        with tempfile.TemporaryDirectory() as there:
+            testkit.patch(self, engine.terms, "APP_PATHS", {"rex": [there]})
+            self.assertIs(terms.REX.present(), True)
+        for rc, out, says in ((0, "", False), (0, "/x/Rex.app\n", True), (1, "", None)):
+            testkit.patch(self, subprocess, "run", lambda argv, **k: subprocess.CompletedProcess(argv, rc, out, ""))
+            self.assertIs(terms.REX.present(), says)
+        testkit.patch(self, terms.ITERM2, "installed", lambda: None)
+        self.assertIsNone(terms.ITERM2.present())               # the others: as installed() says
+
+
+class TestANewTabInRex(unittest.TestCase):
+    """Rex makes the tab (its own New Tab: in the session it shows), and the line
+    is typed into that tab's shell. Measured 2026-12-27 (app 1.0.2): New Tab
+    while another app is in front opens a new window, with a new session; with
+    the quick terminal in front it is `not_supported`, and nothing changes."""
+
+    REFUSED = (1, "", "Turn on Remote Control in its Settings. (status=403 code=refused)")
+    NOT_HERE = (1, "", "\"New Tab\" isn't available here right now. (status=400 code=not_supported)")
+
+    def rex(self, new_tab=None, fail=None, opens=0, app=True, late=0, lost=None, comes=2):
+        """A Rex behind another app, with one tab open: in front `comes` looks
+        after `open`; its New Tab adds a tab after `late` looks."""
+        fail = fail or {}
+        world = self.world = {"blocks": {"session:s1": ["block:old"]}, "calls": [], "typed": [],
+                              "due": None, "opened": False, "looks": 0}
+        serial = iter(range(1, 99))
+
+        def add(session):
+            block = f"block:n{next(serial)}"
+            world["blocks"].setdefault(session, []).append(block)
+            return block
+
+        def answer(method, args):
+            if method == "session.list":
+                if world["due"] is not None:
+                    world["due"] -= 1
+                    if world["due"] < 0:
+                        world["due"] = None
+                        add(world["where"])
+                return {"sessions": [{"session_id": sid, "label": sid} for sid in world["blocks"]]
+                        + ([{"session_id": lost}] if lost else [])}
+            if method == "session.list_blocks":
+                return {"blocks": [{"block_id": b, "window_id": "window:" + b,
+                                    "creator_name": "com.superlogical.terminal"}
+                                   for b in world["blocks"].get(args["session_id"], [])]}
+            if method == "client.list":
+                return {"clients": [TestAJumpToARexPane.PHONE] + ([TestAJumpToARexPane.MAC] if app else [])}
+            if method == "client.perform" and args["action"] == "client.tab.new":
+                world["due"] = late
+                world["where"] = ("session:s1" if world["opened"] and world["looks"] >= comes
+                                  else "session:in-a-new-window")
+            if method == "session.create":
+                block = add("session:new")
+                return {"session_id": "session:new", "initial_windows": [
+                    {"window_id": "window:" + block, "block_ids": [block]}]}
+            if method == "session.new_window":
+                block = add(args["session_id"])
+                return {"window_id": "window:" + block, "block_ids": [block]}
+            if method == "block.method":
+                world["typed"].append((args["session_id"], args["block_id"], args["args"]["data"]))
+            return {}
+
+        def run(argv, **kw):
+            self.assertIsNotNone(kw.get("timeout"), argv)
+            if argv[0] == "ps":
+                return subprocess.CompletedProcess(argv, 0, TestAJumpToARexPane.PS.format(me=os.getuid()), "")
+            if argv[0] == "open":
+                world["calls"].append(("open", argv[1:]))
+                world["opened"] = not opens
+                return subprocess.CompletedProcess(argv, opens, "", "")
+            if argv[:2] == ["lsappinfo", "front"]:
+                world["looks"] += world["opened"]
+                return subprocess.CompletedProcess(argv, 0, "ASN:0x0-0x1:\n", "")
+            if argv[0] == "lsappinfo":
+                pid = 510 if world["opened"] and world["looks"] >= comes else 77
+                return subprocess.CompletedProcess(argv, 0, f"\n    bundleID=[ NULL ]\n    pid = {pid} type=1\n", "")
+            at = argv.index("call")
+            method, args = argv[at + 1], json.loads(argv[at + 2])
+            world["calls"].append((method, args))
+            key = args.get("action", method)
+            bad = new_tab if key == "client.tab.new" and new_tab else fail.get(key) or fail.get(
+                (method, args.get("session_id")))
+            if isinstance(bad, BaseException):
+                raise bad
+            if bad:
+                return subprocess.CompletedProcess(argv, *bad)
+            return subprocess.CompletedProcess(argv, 0, json.dumps(answer(method, args)), "")
+        testkit.patch(self, subprocess, "run", run)
+        testkit.patch(self, engine.terms, "REX_CLI", "/fake/rex")
+        testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.3)
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        testkit.patch(self, engine.terms, "STATE_DIR", state.name)
+
+    def did(self, *names):
+        return [c for c in self.world["calls"] if c[0] in names]
+
+    def test_the_line_goes_into_the_new_tab(self):
+        for late in (0, 2):                                     # the app adds it a moment later
+            with self.subTest(late=late):
+                self.rex(late=late)
+                self.assertEqual(terms.open_window(terms.REX, "claude attach 'x y'; id", 5.0), "")
+                self.assertEqual(self.world["typed"],
+                                 [("session:s1", "block:n1", "claude attach 'x y'; id\n")])
+                self.assertEqual(self.did("open"), [("open", ["-b", "com.superlogical.rex"])])
+                self.assertEqual(self.did("session.create"), [])
+
+    def test_with_the_quick_terminal_in_front_it_is_a_new_session_shown(self):
+        self.rex(new_tab=self.NOT_HERE)
+        self.assertEqual(terms.open_window(terms.REX, "claude", 5.0), "")
+        self.assertEqual(self.world["typed"], [("session:new", "block:n1", "claude\n")])
+        shown = [a["args"] for m, a in self.did("client.perform") if a["action"] == "session.select"]
+        self.assertEqual(shown, [{"session_id": "session:new", "window_id": "window:block:n1"}])
+
+    def test_what_it_refuses_types_nothing(self):
+        for name, kw, says in (
+                ("the setting", {"new_tab": self.REFUSED},
+                 "Rex refused - turn on Remote Control in Rex: Settings > General"),
+                ("no answer", {"new_tab": subprocess.TimeoutExpired("rex", 1)}, "Rex did not answer in 5s"),
+                ("the app is shut", {"app": False}, "Rex is not open - open it, then try again"),
+                ("no server", {"fail": {"client.list": (4, "", "")}}, "Rex's server did not answer (exit 4)"),
+                ("no tab came", {"late": 10 ** 6}, "Rex opened no new tab"),
+                # a tab in a session that was not read before is not known to be new
+                ("one session not read", {"lost": "session:x", "fail": {
+                    ("session.list_blocks", "session:x"): (1, "", "")}}, "Rex could not do it (exit 1)")):
+            with self.subTest(name):
+                self.rex(**kw)
+                self.assertEqual(terms.open_window(terms.REX, "claude", 5.0), says)
+                self.assertEqual((self.world["typed"], self.did("session.create")), ([], []))
+
+    def test_what_can_be_refused_is_asked_before_the_screen_moves(self):
+        for kw in ({"fail": {"session.refresh": self.REFUSED}, "new_tab": self.REFUSED}, {"app": False}):
+            self.rex(**kw)
+            self.assertNotEqual(terms.open_window(terms.REX, "claude", 5.0), "")
+            self.assertEqual((self.did("open"), self.world["typed"]), ([], []))
+        # control: what it only has no place for says nothing of a tab
+        self.rex(fail={"session.refresh": self.NOT_HERE})
+        self.assertEqual(terms.open_window(terms.REX, "claude", 5.0), "")
+
+    def test_a_session_closed_meanwhile_does_not_stop_it(self):         # control
+        self.rex(lost="session:x", fail={("session.list_blocks", "session:x"): (3, "", "")})
+        self.assertEqual(terms.open_window(terms.REX, "claude", 5.0), "")
+
+    def test_many_tabs_share_one_session(self):
+        self.rex()
+        tabs, trouble = terms.REX.tabs(3, 5.0)
+        self.assertEqual((tabs, trouble), ([("session:s1", f"block:n{i}") for i in (1, 2, 3)], ""))
+        self.assertEqual([a["focus"] for _m, a in self.did("session.new_window")], [False, False])
+
+    def test_the_tabs_it_made_count_when_one_more_fails(self):
+        self.rex(fail={"session.new_window": (1, "", "x")})
+        self.assertEqual(terms.REX.tabs(3, 5.0), ([("session:s1", "block:n1")], "Rex could not do it (exit 1)"))
+
+    def test_two_opens_at_once_type_into_a_tab_each(self):
+        # one took the other's tab for its own: a resume line typed into a
+        # running claude, and both said they had opened (review of phase 3)
+        for gap in (0.0, 0.05, 0.15, 0.25):
+            with self.subTest(gap=gap):
+                self.rex()
+                blocks, due, lock = {"block:old"}, [], threading.Lock()
+                typed = []
+
+                def call(end, method, args=None):
+                    time.sleep(0.01)
+                    with lock:
+                        for when, block in [d for d in due if d[0] <= time.monotonic()]:
+                            blocks.add(block)
+                        if method == "client.perform" and args["action"] == "client.tab.new":
+                            due.append((time.monotonic() + 0.2, f"block:n{len(due)}"))
+                        if method == "block.method":
+                            typed.append((args["block_id"], args["args"]["data"]))
+                        return {"sessions": [{"session_id": "session:s1"}],
+                                "blocks": [{"block_id": b, "window_id": "w", "creator_name":
+                                            "com.superlogical.terminal"} for b in sorted(blocks)],
+                                "clients": [TestAJumpToARexPane.MAC]}
+                testkit.patch(self, terms.REX, "_call", call)
+                testkit.patch(self, engine.terms, "REX_TAB_WAIT", 2.0)
+                said = {}
+
+                def go(name):
+                    said[name] = terms.open_window(terms.REX, name, 10.0)
+                threads = [threading.Thread(target=go, args=(n,)) for n in ("a", "b")]
+                threads[0].start()
+                time.sleep(gap)
+                threads[1].start()
+                for t in threads:
+                    t.join(12)
+                self.assertEqual(said, {"a": "", "b": ""})
+                self.assertEqual(sorted(line for _b, line in typed), ["a\n", "b\n"])
+                self.assertEqual(len({b for b, _line in typed}), 2, typed)
+
+    def test_another_open_that_never_ends_does_not_hang_it(self):
+        self.rex()
+        with terms.REX._one_tab_at_a_time(time.monotonic() + 1):
+            self.assertEqual(terms.open_window(terms.REX, "claude", 0.3),
+                             "another ccwho is opening a tab in Rex - try again")
+        self.assertEqual(self.world["typed"], [])
+
+    def test_a_tab_you_opened_too_is_not_guessed_at(self):
+        self.rex()
+        both = iter([{}, {"block:x": "s", "block:y": "s"}])
+        testkit.patch(self, terms.REX, "_terminals", lambda end: next(both))
+        self.assertEqual(terms.open_window(terms.REX, "claude", 5.0),
+                         "two tabs opened in Rex at once - try again")
+        self.assertEqual(self.world["typed"], [])
+
+    def test_a_new_session_it_cannot_show_is_closed(self):
+        self.rex(new_tab=self.NOT_HERE, fail={"session.select": (1, "", "x")})
+        self.assertEqual(terms.open_window(terms.REX, "claude", 5.0), "Rex could not do it (exit 1)")
+        self.assertEqual(self.did("session.destroy"), [("session.destroy", {"session_id": "session:new"})])
+        self.assertEqual(self.world["typed"], [])
+
+    def test_no_tab_is_asked_for_until_rex_is_in_front(self):
+        # it would be a new window
+        for kw, says in (({"opens": 1}, "macOS did not bring Rex to the front (open exit 1)"),
+                         ({"comes": 10 ** 6}, "macOS did not bring Rex to the front")):
+            with self.subTest(says):
+                self.rex(**kw)
+                self.assertEqual(terms.open_window(terms.REX, "claude", 5.0), says)
+                self.assertNotIn("client.tab.new", [a["action"] for _m, a in self.did("client.perform")])
+                self.assertEqual(self.world["typed"], [])
+
+
+class TestRexResumesItsOwn(unittest.TestCase):
+    """After a start Rex resumes the Claude Code sessions its panes ran. Measured
+    2026-12-27 (server 1.0.1) after a stop and after a kill: 4 s until `claude`
+    runs, and until then nothing Rex or ps says shows that it will."""
+
+    def said(self, rc=0, out="", now=1_800_000_000.0, saved=True, tool=__file__):
+        testkit.patch(self, engine.terms, "REX_CLI", tool)
+        testkit.patch(self, engine.terms, "time", mock.Mock(wraps=time, monotonic=lambda: 0.0,
+                                                              time=lambda: now))
+        if isinstance(rc, BaseException):
+            testkit.patch(self, subprocess, "run", mock.Mock(side_effect=rc))
+        else:
+            testkit.patch(self, subprocess, "run", lambda argv, **k: subprocess.CompletedProcess(argv, rc, out, ""))
+        return terms.REX.resuming(saved)
+
+    def test_not_while_it_starts(self):
+        # 1800000000 is 2027-01-15T08:00:00Z
+        for started, says in (("2027-01-15T07:59:48.288896Z", "Rex started 12 s ago and may resume it itself"
+                                                              " - try again in 48 s"),
+                              ("2027-01-15T08:00:05Z", "Rex started 0 s ago and may resume it itself"
+                                                       " - try again in 60 s"),        # a clock set back
+                              ("2027-01-15T07:59:00Z", ""), ("2027-01-14T07:59:00.1Z", "")):
+            with self.subTest(started):
+                self.assertEqual(self.said(out=json.dumps({"started_at": started})), says)
+
+    def test_not_before_it_runs(self):
+        self.assertEqual(self.said(rc=4), "Rex does not run, and may resume it itself when it starts"
+                                          " - open Rex, then try again in 60 s")
+
+    def test_not_when_it_cannot_be_told(self):
+        for rc, out, why in ((1, "", "Rex could not do it (exit 1)"), (0, "{}", "Rex said something ccwho cannot read"),
+                             (0, '{"started_at": "soon"}', "Rex said something ccwho cannot read"),
+                             (0, '{"started_at": 7}', "Rex said something ccwho cannot read"),
+                             (subprocess.TimeoutExpired("rex", 5), "", "Rex did not answer in 5s")):
+            with self.subTest(rc=rc, out=out):
+                self.assertEqual(self.said(rc=rc, out=out), "could not tell whether Rex resumes it itself (" + why + ")")
+
+    def test_one_not_known_to_be_its_own_waits_only_while_it_starts(self):
+        # saved elsewhere, and moved to Rex since: Rex resumes that one too. But
+        # a Rex that is shut, or stuck, does not stop who never uses it
+        young = json.dumps({"started_at": "2027-01-15T07:59:48Z"})
+        self.assertIn("try again in 48 s", self.said(out=young, saved=False))
+        self.assertIn("try again in 48 s", terms.resuming(terms.ITERM2))
+        for kw in ({"rc": 4}, {"rc": 1}, {"out": "{}"}, {"rc": subprocess.TimeoutExpired("rex", 5)},
+                   {"out": json.dumps({"started_at": "2027-01-15T07:00:00Z"})}):
+            self.assertEqual(self.said(saved=False, **kw), "", kw)
+            self.assertEqual(terms.resuming(terms.TERMINAL), "", kw)
+        self.said(rc=4)
+        self.assertIn("open Rex", terms.resuming(terms.REX))
+
+    def test_a_mac_with_no_rex_asks_nothing(self):                      # control
+        testkit.patch(self, engine.terms, "REX_CLI", "/nowhere/rex")
         testkit.patch(self, subprocess, "run", lambda *a, **k: self.fail(f"ran {a}"))
-        self.assertEqual(terms.open_window(terms.REX, "claude attach x", 5.0),
-                         "ccwho cannot open a window in Rex yet")
+        self.assertEqual(terms.resuming(terms.ITERM2), "")
+
+    def test_its_tool_missing_is_not_told(self):
+        self.assertEqual(self.said(rc=FileNotFoundError()), "could not tell whether Rex resumes it itself"
+                                                            " (Rex's command line tool was not found)")
+
+    def test_its_start_is_read_as_utc(self):
+        old = os.environ.get("TZ")
+
+        def back():
+            os.environ.pop("TZ") if old is None else os.environ.update(TZ=old)
+            time.tzset()
+        self.addCleanup(back)
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+        self.assertEqual(self.said(out=json.dumps({"started_at": "2027-01-15T07:59:00Z"})), "")
+        self.assertIn("in 48 s", self.said(out=json.dumps({"started_at": "2027-01-15T07:59:48Z"})))
+
+    def test_the_other_apps_resume_nothing(self):                       # control
+        self.assertEqual((terms.ITERM2.resuming(True), terms.TERMINAL.resuming(True)), ("", ""))
 
 
 class TestAJumpToARexPane(unittest.TestCase):

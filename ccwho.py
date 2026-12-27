@@ -144,6 +144,49 @@ def launch(app, script, deadline, sids):
         _let_go_send(send)
 
 
+def launch_in_tabs(app, items, deadline):
+    """Reopen sessions in an app told by its own tool (App.by_tool): `items` is
+    [(session id, resume line)], a new tab each. ([the ids opened], [what went
+    wrong]).
+
+    The claims are the caller's (claim_launch). Making a tab runs nothing. From
+    the moment its line is sent it may run, whatever is heard back, so each
+    claim is marked launched BEFORE that (held until seen running, or
+    LAUNCH_CLAIM_SECONDS, also when this ccwho dies in between); an app's tool
+    leaves nothing queued behind it, as an Apple Event does, so that is enough.
+    One that got no tab, or no time, or could not be marked, lets go of its
+    claim."""
+    sids = [sid for sid, _line in items]
+    opened, wrong, marked = [], [], []
+    if _unrecorded().keys() & set(sids):
+        drop_claims(sids)
+        return opened, [_not_recorded(sids)]
+    end = time.monotonic() + deadline
+    try:
+        tabs, trouble = app.tabs(len(items), deadline)
+        for at, ((sid, line), tab) in enumerate(zip(items, tabs)):
+            if time.monotonic() >= end:
+                wrong.append(f"no time was left to open {len(tabs) - at} of them - nothing was sent there")
+                break
+            if not claim_launched([sid], app=app.key):
+                wrong.append("a session in it is running now, or another ccwho is opening it"
+                             " - not sending it" if _theirs(sid) else _not_recorded([sid]))
+                continue
+            marked.append(sid)
+            _LOCAL.send_began = True            # as launch's: a Ctrl-C says it may run
+            why = app.type_line(tab, line, max(0.0, end - time.monotonic()))
+            if why:
+                wrong.append(f"{why} - {MAY_STILL_RUN}; try again in {int(LAUNCH_CLAIM_SECONDS)} s"
+                             " if it does not appear")
+            else:
+                opened.append(sid)
+        if trouble:
+            wrong.append(trouble)
+    finally:
+        drop_claims([sid for sid in sids if sid not in marked])
+    return opened, wrong
+
+
 def _being_made(ex):
     """The Popen whose constructor `ex` was raised in - while subprocess.run
     was still making osascript's process - else None: raised after (while
@@ -2484,13 +2527,13 @@ def _record_app(record, installed=None):
 
 
 def _installed_once():
-    """App.installed, asked once an app (Spotlight may be asked): for a batch
+    """App.present, asked once an app (Spotlight may be asked): for a batch
     of records."""
     seen = {}
 
     def installed(app):
         if app.key not in seen:
-            seen[app.key] = app.installed()
+            seen[app.key] = app.present()
         return seen[app.key]
     return installed
 
@@ -2503,7 +2546,7 @@ def window_app(session_id):
     row's."""
     installed = _installed_once()
     app = known_apps(installed).get(session_id) if session_id else None
-    return app or engine.terms.default_app(os.environ, installed=installed)
+    return app or engine.terms.default_app(os.environ, installed=installed, by_tool=True)
 
 
 def saved_index():
@@ -2719,13 +2762,21 @@ def open_session(argv, from_index=False, live_only=False):
         if why:
             print(f"ccwho open: not reopening {sid} - {why}", file=sys.stderr)
             return 1
+        app = window_app(sid)                    # the app it was saved in, else where you are
+        why = engine.terms.resuming(app)
+        if why:
+            print(f"ccwho open: not reopening {sid} - {why}", file=sys.stderr)
+            return 1
         if not claim_launch(sid, decided_at=status.get("seen_at"), decided_mono=status.get("seen_mono")):
             reason, left = why_held(sid)
             print(f"ccwho open: not launching {sid} - {_why_text(reason, sid, left)}.", file=sys.stderr)
             return 1
-        app = window_app(sid)                    # the app it was saved in, else where you are
-        res, why = launch(app, app.run_script(value), ACTION_DEADLINE, [sid])
-        if res is None:
+        if app.by_tool:
+            opened, wrong = launch_in_tabs(app, [(sid, value)], ACTION_DEADLINE)
+            why = "; and ".join(wrong)
+        else:
+            opened, why = launch(app, app.run_script(value), ACTION_DEADLINE, [sid])
+        if not opened:
             print(f"ccwho open: {why}", file=sys.stderr)
             return 1
         print("reopened %s" % sid)
@@ -4553,6 +4604,7 @@ def _restore_counts(text):
     held = sum(1 for l in text.splitlines() if l.startswith("ccwho restore: holding"))
     blocked = sum(1 for l in text.splitlines() if l.startswith("ccwho restore: blocked"))
     changed = sum(1 for l in text.splitlines() if l.startswith("ccwho restore: changed"))
+    to_app = re.findall(r"^ccwho restore: left to (\S+?): ", text, re.M)
     # the advice comes from restore's own words, which end its own lines: a
     # session's name earlier in a line - a folder name - may say anything (review 4)
     lines = text.splitlines()
@@ -4572,7 +4624,11 @@ def _restore_counts(text):
                " do not appear" if waiting else "")
             + (f", {held} {CUT_OFF} {gone} quit - try again in {wait} s" if held else "")
             + (f", {blocked} blocked - a claim file that cannot be read" if blocked else "")
-            + (f", {changed} changed since the list was read - run it again" if changed else ""))
+            + (f", {changed} changed since the list was read - run it again" if changed else "")
+            + (f", {len(to_app)} left to {to_app[0]} - "
+               + ("open Rex, then " if re.search(r" - open Rex, then try again in \d+ s$", text, re.M) else "")
+               + "run it again in a minute if"
+               f" {'it does' if len(to_app) == 1 else 'they do'} not appear" if to_app else ""))
 
 
 def _one_line(text):
@@ -4773,9 +4829,16 @@ def restore(argv):
                 app = terms.app_of({"terminal": app.key}) if app is not None else None
                 if app is None:
                     if here is None:    # where you are: once a batch, on its one table
-                        here = terms.default_app(os.environ, lambda: tables()[0], installed)
+                        here = terms.default_app(os.environ, lambda: tables()[0], installed,
+                                                 by_tool=True)
                     app = here
                 groups.setdefault(app.key, []).append(e_)
+            # what Rex may still resume itself is left to it, its claim let go
+            for app in terms.APPS:
+                why = terms.resuming(app) if app.key in groups else ""
+                for e_ in groups.pop(app.key) if why else ():
+                    waiting = True
+                    print(f"ccwho restore: left to {terms.REX.label}: {_named(e_)} - {why}", file=sys.stderr)
             iterm = terms.ITERM2
             fill = {}
             in_iterm = groups.get(iterm.key, [])
@@ -4787,6 +4850,12 @@ def restore(argv):
             launches = []
             for app in terms.APPS:
                 group = groups.get(app.key, [])
+                if app.by_tool:
+                    items = [(e_.get("sessionId", ""), line) for e_ in group
+                             for line in [engine.restore_command(e_)] if line]
+                    if items:
+                        launches.append((app, group, items, len(items)))
+                    continue
                 script = engine.open_script(app, group, fill=fill if app.key == iterm.key else None)
                 if script:
                     windows = sum(1 for e_ in group if engine.restore_command(e_)
@@ -4816,9 +4885,14 @@ def restore(argv):
             try:
                 for app, group, script, windows in launches:
                     if windows:
-                        print(f"opening {windows} {app.label} window(s)...")
+                        print(f"opening {windows} {app.label} {'tab' if app.by_tool else 'window'}(s)...")
                     sids = [e_.get("sessionId", "") for e_ in group]
                     sent.update(sids)
+                    if app.by_tool:
+                        opened, wrong = launch_in_tabs(app, script, restore_deadline(windows))
+                        n += len(opened)
+                        failed += wrong
+                        continue
                     filling = len(fill) if app.key == iterm.key else 0
                     r, why = launch(app, script, restore_deadline(windows + filling), sids)
                     if r is None:
@@ -4888,12 +4962,7 @@ def restore(argv):
     # one seen running runs, whatever else could not be read (as `ccwho open`)
     live = {sid: r for r in rows for sid in engine.answers_for(r) if sid}
     sys.stdout.write(engine.render_restore(man, color=color, links=links, live=live))
-    # an app no window can be opened in: its sessions go where the rest do (_record_app)
-    shut = [app.label for app in engine.terms.APPS if not app.opens_windows
-            and any(_record_key(e_) == app.key for e_ in engine.manifest_entries(man))]
-    sys.stdout.write("\nadd --open to reopen these, each in the terminal app it was in"
-                     + "".join(f" (not {label}'s: ccwho cannot open a window there yet)" for label in shut)
-                     + ".\n")
+    sys.stdout.write("\nadd --open to reopen these, each in the terminal app it was in.\n")
     if not status.get("source_ok", False):
         print("\nccwho restore: could not read which sessions run now - do not resume one"
               " that still runs: that starts a second process on it.")

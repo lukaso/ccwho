@@ -80,6 +80,7 @@ def install_guards():
     # where a new window opens is machine state too (terms.default_app): the
     # terminal these tests run in, and whether iTerm2 is installed
     runner.engine.terms.ITERM2.installed = lambda: True
+    runner.engine.terms.REX_CLI = "/nowhere/rex"            # nor when this Mac's Rex started
 
 
 _UNPIN = []
@@ -3181,6 +3182,207 @@ class TestARestoreOpensEachSessionInItsApp(unittest.TestCase):
             runner._read_claim(self.DEAD_SID)                    # Terminal.app was never asked
 
 
+
+
+class TestARestoreIntoRex(unittest.TestCase):
+    """Rex is told by its own tool: a tab for each session, and its resume line
+    typed there. A line may run from the moment it is sent, so its claim holds
+    from before that; one whose tab never came leaves none. What Rex may still
+    resume by itself is left to it."""
+
+    A = TestRestoreOpenSkipsWhatIsAlreadyRunning.LIVE_SID               # neither runs
+    B = LIVE_SID = TestRestoreOpenSkipsWhatIsAlreadyRunning.DEAD_SID
+    DEAD_SID = A
+    write_manifest = TestRestoreOpenSkipsWhatIsAlreadyRunning.write_manifest
+    _restore_open = TestRestoreOpenSkipsWhatIsAlreadyRunning._restore_open
+    tearDown = TestRestoreOpenSkipsWhatIsAlreadyRunning.tearDown
+
+    def setUp(self):
+        TestRestoreOpenSkipsWhatIsAlreadyRunning.setUp(self)
+        self.saved("rex", "rex")
+        self.typed, self.claims = [], []
+        rex = self.rex = runner.engine.terms.REX
+        testkit.patch(self, rex, "present", lambda: True)
+        testkit.patch(self, rex, "resuming", lambda saved: "")
+        testkit.patch(self, rex, "tabs", lambda n, deadline: ([("s", f"b{i}") for i in range(n)], ""))
+        self.answers = {}
+
+        def type_line(tab, line, deadline):
+            sid = self.A if self.A in line else self.B
+            self.claims.append(self.claim(sid).get("launched"))
+            self.typed.append((tab, sid))
+            return self.answers.get(sid, "")
+        testkit.patch(self, rex, "type_line", type_line)
+
+    def saved(self, a, b):
+        self.write_manifest([
+            {"sessionId": self.A, "cwd": self.cwd("a"), "project": "a", "terminal": a},
+            {"sessionId": self.B, "cwd": self.cwd("b"), "project": "b", "terminal": b}])
+
+    def claim(self, sid):
+        try:
+            return runner._read_claim(sid)
+        except FileNotFoundError:
+            return {}
+
+    def test_a_tab_each_and_no_osascript(self):
+        rc, out = self._restore_open()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.typed, [(("s", "b0"), self.A), (("s", "b1"), self.B)])
+        self.assertEqual((self.claims, self.runs), ([True, True], []))
+        self.assertIn("opened 2 window(s).", out)
+        self.assertEqual([self.claim(s).get("app") for s in (self.A, self.B)], ["rex", "rex"])
+
+    def test_the_other_app_s_launch_is_as_before(self):
+        self.saved("iterm2", "rex")
+        rc, out = self._restore_open()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([sid for _t, sid in self.typed], [self.B])
+        scripts = [run[0][-1] for run in self.runs if run[0][0] == "osascript"]
+        self.assertEqual(len(scripts), 1)
+        self.assertIn(self.A, scripts[0])
+        self.assertNotIn(self.B, scripts[0])
+
+    def test_one_in_no_app_goes_to_rex_when_you_are_there(self):
+        self.saved("", "rex")
+        os.environ["TERM_PROGRAM"] = "rex"
+        self.addCleanup(os.environ.pop, "TERM_PROGRAM", None)
+        rc, out = self._restore_open()
+        self.assertEqual((rc, len(self.typed), self.runs), (0, 2, []), out)
+        self.assertIn("opening 2 Rex tab(s)...", out)
+
+    def test_one_that_may_have_been_typed_holds_and_the_next_opens(self):
+        self.answers = {self.A: "Rex did not answer in 5s"}
+        rc, out = self._restore_open()
+        self.assertEqual(rc, 1)
+        self.assertEqual(len(self.typed), 2)
+        self.assertIn("ccwho restore: reopened 1 session(s), but Rex did not answer in 5s"
+                      f" - {runner.MAY_STILL_RUN}; try again in 90 s if it does not appear", out)
+        self.assertTrue(self.claim(self.A).get("launched"))
+        rc, out = self._restore_open()                          # at once: no second copy
+        self.assertEqual(len(self.typed), 2, out)
+
+    def test_no_tab_no_claim(self):
+        testkit.patch(self, self.rex, "tabs", lambda n, deadline: ([("s", "b0")], "Rex could not do it (exit 1)"))
+        rc, out = self._restore_open()
+        self.assertEqual((rc, [sid for _t, sid in self.typed]), (1, [self.A]))
+        self.assertEqual((bool(self.claim(self.A)), self.claim(self.B)), (True, {}))
+        testkit.patch(self, self.rex, "tabs", lambda n, deadline: ([], "Rex is not open"))
+        rc, out = self._restore_open()
+        self.assertEqual((rc, self.claim(self.B)), (1, {}))
+        self.assertIn("Rex is not open", out)
+
+    def test_a_launch_that_cannot_be_recorded_is_not_typed(self):
+        testkit.patch(self, runner, "claim_launched", lambda *a, **k: False)
+        rc, out = self._restore_open()
+        self.assertEqual((rc, self.typed), (1, []))
+        self.assertIn("not sending it", out)
+        self.assertEqual((self.claim(self.A), self.claim(self.B)), ({}, {}))
+
+    def test_ctrl_c_keeps_what_was_typed(self):
+        def stopped(tab, line, deadline):
+            raise KeyboardInterrupt
+        testkit.patch(self, self.rex, "type_line", stopped)
+        with self.assertRaises(KeyboardInterrupt):
+            self._restore_open()
+        self.assertTrue(self.claim(self.A).get("launched"))
+        self.assertEqual(self.claim(self.B), {})
+
+    WHY = "Rex started 12 s ago and may resume it itself - try again in 48 s"
+
+    def test_what_rex_may_resume_is_left_to_it(self):
+        testkit.patch(self, self.rex, "resuming", lambda saved: self.WHY)
+        rc, out = self._restore_open()
+        self.assertEqual((rc, self.typed, self.runs), (1, [], []))
+        self.assertIn(f"ccwho restore: left to Rex: a - {self.WHY}\n", out)
+        self.assertIn(f"ccwho restore: left to Rex: b - {self.WHY}\n", out)
+        self.assertEqual((self.claim(self.A), self.claim(self.B)), ({}, {}))    # it can be tried again
+        testkit.patch(self, self.rex, "resuming", lambda saved: self.WHY if saved else "")
+        self.saved("terminal", "rex")                           # the other app's still open
+        rc, out = self._restore_open()
+        self.assertEqual((rc, len(self.runs), self.typed), (0, 1, []))
+
+    def test_one_saved_in_another_app_waits_too_while_rex_starts(self):
+        # moved to Rex since the save: Rex resumes it, whatever the save says
+        testkit.patch(self, self.rex, "resuming", lambda saved: "" if saved else self.WHY)
+        self.saved("iterm2", "terminal")
+        rc, out = self._restore_open()
+        self.assertEqual((rc, self.runs, self.typed), (1, [], []))
+        self.assertIn(f"ccwho restore: left to Rex: a - {self.WHY}\n", out)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            rc = runner.open_session([self.A])
+        self.assertEqual((rc, self.runs, self.claim(self.A)), (1, [], {}))
+        self.assertIn(self.WHY, out.getvalue())
+
+    def test_no_time_left_sends_nothing_and_says_so_once(self):
+        testkit.patch(self, runner, "restore_deadline", lambda n: 0.0)
+        rc, out = self._restore_open()
+        self.assertEqual((rc, self.typed, self.claim(self.A), self.claim(self.B)), (1, [], {}, {}))
+        self.assertEqual(out.count("no time was left to open 2 of them - nothing was sent there"), 1, out)
+
+    def test_each_line_has_the_time_that_is_left(self):
+        waits = []
+        testkit.patch(self, self.rex, "tabs", lambda n, deadline: (time.sleep(0.2) or [("s", "b")] * n, ""))
+        testkit.patch(self, self.rex, "type_line", lambda tab, line, deadline: waits.append(deadline) or "")
+        testkit.patch(self, runner, "restore_deadline", lambda n: 5.0)
+        self._restore_open()
+        self.assertEqual(len(waits), 2)
+        self.assertLess(max(waits), 4.9)
+
+    def test_ctrl_c_says_what_may_run(self):
+        def stopped(tab, line, deadline):
+            raise KeyboardInterrupt
+        testkit.patch(self, self.rex, "type_line", stopped)
+        self.addCleanup(runner._LOCAL.__dict__.pop, "interrupted", None)
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            rc = runner._interruptible(runner.restore, ["--open"], "restore")
+        self.assertEqual(rc, 130)
+        self.assertIn(runner.MAY_STILL_RUN, err.getvalue())
+
+    def test_o_does_not_call_a_launch_that_may_run_failed(self):
+        self.answers = {self.A: "Rex did not answer in 5s", self.B: "Rex did not answer in 5s"}
+        said = runner.reopen_saved()
+        self.assertNotIn("could not reopen", said)
+        self.assertIn(runner.MAY_STILL_RUN, said)
+
+    def test_o_calls_one_never_sent_failed(self):                       # control
+        testkit.patch(self, self.rex, "tabs", lambda n, deadline: ([], "Rex is not open"))
+        self.assertEqual(runner.reopen_saved(), "could not reopen: Rex is not open")
+
+    def test_open_says_what_went_wrong(self):
+        self.answers = {self.A: "Rex did not answer in 5s"}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            rc = runner.open_session([self.A])
+        self.assertEqual(rc, 1)
+        self.assertIn(f"ccwho open: Rex did not answer in 5s - {runner.MAY_STILL_RUN}", out.getvalue())
+
+    def test_o_says_to_open_rex(self):
+        down = "Rex does not run, and may resume it itself when it starts - open Rex, then try again in 60 s"
+        testkit.patch(self, self.rex, "resuming", lambda saved: down if saved else "")
+        self.saved("terminal", "rex")
+        self.assertEqual(runner.reopen_saved(), "reopened 1: in a new window, 1 left to Rex - open Rex, then"
+                                                " run it again in a minute if it does not appear")
+
+    def test_o_says_so(self):
+        testkit.patch(self, self.rex, "resuming", lambda saved: self.WHY if saved else "")
+        self.saved("terminal", "rex")
+        self.assertEqual(runner.reopen_saved(), "reopened 1: in a new window, 1 left to Rex - run it again"
+                                                    " in a minute if it does not appear")
+        self.saved("rex", "rex")
+        self.assertIn(self.WHY, runner.reopen_saved())
+
+    def test_open_leaves_it_too(self):
+        for why, typed in ((self.WHY, 0), ("", 1)):                     # and a control
+            testkit.patch(self, self.rex, "resuming", lambda saved: why)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                rc = runner.open_session([self.A])
+            self.assertEqual((rc, len(self.typed), self.runs), (0 if typed else 1, typed, []), out.getvalue())
+            self.assertIn(why or "reopened", out.getvalue())
+            self.assertEqual(bool(self.claim(self.A)), bool(typed))
 
 
 class TestARestoreKeepsItsFillThroughAReload(unittest.TestCase):
@@ -8576,22 +8778,17 @@ class TestANewWindowOpensInTheAppTheSessionWasIn(unittest.TestCase):
             self.save("2026-09-02T0000.json", dict(self.ENTRY, terminal=newer))
             self.assertIs(runner.known_apps()[self.SID], app, (older, newer))
 
-    def test_one_no_window_can_open_in_is_passed_over(self):
-        # Rex shows sessions, but ccwho cannot open a window in it
+    def test_one_saved_in_rex_goes_back_to_rex(self):
         self.save("2026-09-01T0000.json", dict(self.ENTRY, terminal="rex"))
         os.environ["TERM_PROGRAM"] = "Apple_Terminal"
-        self.assertIs(runner.window_app(self.SID), runner.engine.terms.TERMINAL)
+        rex = runner.engine.terms.REX
+        for here, app in ((True, rex), (False, runner.engine.terms.TERMINAL)):      # gone from this Mac
+            testkit.patch(self, rex, "present", lambda: here)
+            self.assertIs(runner.window_app(self.SID), app)
 
-    def test_the_listing_says_which_do_not_go_back(self):
-        testkit.patch(self, runner, "scan", lambda **k: ([], {}))
-        for app, says in (("rex", "each in the terminal app it was in"
-                                  " (not Rex's: ccwho cannot open a window there yet)."),
-                          ("terminal", "each in the terminal app it was in.")):     # control
-            self.save("2026-09-01T0000.json", dict(self.ENTRY, terminal=app))
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                runner.restore([])
-            self.assertIn("add --open to reopen these, " + says + "\n", out.getvalue())
+    def test_else_rex_when_you_are_there(self):
+        os.environ["TERM_PROGRAM"] = "rex"
+        self.assertIs(runner.window_app(self.SID), runner.engine.terms.REX)
 
     def test_a_manifest_no_parser_can_read(self):
         # nested past the parser's depth: the other saves still count

@@ -136,6 +136,11 @@ to wait. After that, `ccwho restore --open` opens the ones Rex did not bring bac
 - After a restart, open Rex before you restore. A session you moved into Rex after the
   last save (one is made every 15 minutes) is still saved under the app it was in before:
   while Rex does not run, ccwho cannot know that Rex will resume it.
+- **For a second Rex window, use New Window (shift+cmd+N). Do not pull a tab out.** Rex
+  brings no pulled-out tab to the front for another program, and no other window over
+  one. With several Rex windows ccwho says what to do: look in Rex's main window, and
+  click Go to Window there. Restore to This Window puts the tab back. With New Window,
+  Enter shows the session in the Rex window you used last.
 - A session in Rex's quick terminal is not brought to the front. ccwho says where it
   is, and you open the quick terminal.
 - The rows show Claude Code's own title, not the name of the Rex tab.

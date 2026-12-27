@@ -8722,6 +8722,11 @@ class TestAJumpGoesToTheAppThatShowsIt(unittest.TestCase):
         rc, _said = self.jump({"tty": "ttys024", "terminal": "iterm2", "title": "x"})
         self.assertEqual((rc, self.out, self.err), (0, "focused /dev/ttys024\n", ""))
 
+    def test_one_rex_was_asked_for_is_said_on_stdout(self):
+        said = runner.engine.terms.WENT[1] + "/dev/ttys024 - not in front?"
+        rc, _said = self.jump({"tty": "ttys024", "terminal": "iterm2", "title": "x"}, answer=said + "\n")
+        self.assertEqual((rc, self.out, self.err), (0, said + "\n", ""))
+
     def test_one_that_did_not_is_said_on_stderr(self):
         rc, _said = self.jump({"tty": "ttys024", "terminal": "iterm2", "title": "x"},
                               answer="not found: /dev/ttys024\n")

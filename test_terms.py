@@ -800,6 +800,30 @@ class TestRexResumesItsOwn(unittest.TestCase):
         self.assertEqual((terms.ITERM2.resuming(True, 1.0), terms.TERMINAL.resuming(True, 1.0)), ("", ""))
 
 
+class TestAnAppsWindowsAreCounted(unittest.TestCase):
+    """By the window server, which needs no permission for it."""
+
+    def test_only_the_app_s_own_and_only_its_ordinary_windows(self):
+        testkit.patch(self, engine.terms, "_on_screen", lambda: [(510, 0), (510, 0), (510, 3), (77, 0)])
+        self.assertEqual(terms.windows_of({510}), 2)          # layer 3: the quick terminal
+        self.assertEqual(terms.windows_of({510, 77}), 3)
+        self.assertEqual(terms.windows_of({1}), 0)
+
+    def test_the_window_server_answers_in_pids_and_layers(self):
+        there = terms._on_screen()
+        if not there:
+            self.skipTest("no screen here")
+        for pid, layer in there:
+            self.assertGreater(pid, 0)
+            self.assertIsInstance(layer, int)
+        self.assertTrue([1 for _pid, layer in there if layer])         # the menu bar: not in layer 0
+
+    def test_what_cannot_be_asked_is_none(self):
+        testkit.patch(self, engine.terms, "_CORE_GRAPHICS", "/nowhere/CoreGraphics")
+        self.assertIsNone(terms._on_screen())
+        self.assertIsNone(terms.windows_of({510}))
+
+
 class TestAJumpToARexPane(unittest.TestCase):
     """Rex is told by its command line tool, never by Apple Event. The pane is
     the one whose first process is the tty's: Rex's own word, checked with ps."""
@@ -813,7 +837,7 @@ class TestAJumpToARexPane(unittest.TestCase):
            "principal": {"transport": "unix", "pid": 510}}
 
     def rex(self, clients=None, fail=None, lands="block:b", pids=None, ps=None, binary=True,
-            opens=0, nowhere=(), clock=None, others=()):
+            opens=0, nowhere=(), clock=None, others=(), windows=1):
         """A Rex with sessions s1 (panes a, b in windows w1, w2) and the quick
         terminal's; `fail` maps a method - or (method, id) for one session or pane -
         to (exit code, stdout, stderr) or an exception."""
@@ -867,6 +891,8 @@ class TestAJumpToARexPane(unittest.TestCase):
             return subprocess.CompletedProcess(argv, 0, json.dumps(answer(method, args)), "")
         testkit.patch(self, subprocess, "run", run)
         testkit.patch(self, engine.terms, "REX_CLI", "/fake/rex")
+        self.counted = []
+        testkit.patch(self, engine.terms, "windows_of", lambda pids: self.counted.append(set(pids)) or windows)
         return calls
 
     MOVES = ("client.perform", "session.focus_block", "open")
@@ -884,6 +910,27 @@ class TestAJumpToARexPane(unittest.TestCase):
                           {"session_id": "session:s1", "window_id": "window:w2"}))
         self.assertEqual(focus, {"session_id": "session:s1", "block_id": "block:b"})
         self.assertEqual(opened, ["-b", "com.superlogical.rex"])
+
+    def test_with_several_windows_it_does_not_say_focused(self):
+        # a tab pulled out into a window of its own: Rex takes the request, and
+        # brings another window to the front - and no answer of its says so
+        calls = self.rex(windows=2)
+        said = terms.focus(terms.REX, "ttys058", 5.0)
+        self.assertEqual(said, "asked Rex for /dev/ttys058 - not in front? Look in Rex's main window, and click"
+                               " Go to Window if you see it there")
+        self.assertTrue(said.startswith(terms.WENT))
+        self.assertEqual([c[0] for c in self.moved(calls)], list(self.MOVES))
+        self.assertEqual(self.counted, [{510}])                 # the app's windows, not the server's
+
+    def test_with_one_window_or_none_told_it_says_focused(self):            # control
+        for windows in (1, 0, None):
+            self.rex(windows=windows)
+            self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0), "focused /dev/ttys058", windows)
+
+    def test_another_pane_is_said_with_several_windows_too(self):
+        self.rex(windows=3, lands="block:x")
+        self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0),
+                         "asked for /dev/ttys058 but landed on another pane")
 
     def test_no_pane_of_that_process_moves_nothing(self):
         calls = self.rex(pids={"block:a": 501, "block:b": 999, "block:q": 504})

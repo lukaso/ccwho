@@ -15,6 +15,7 @@ from __future__ import annotations
 import calendar
 import concurrent.futures
 import contextlib
+import ctypes
 import fcntl
 import functools
 import json
@@ -572,6 +573,53 @@ end run
 """
 
 # Rex's command line tool, inside the server it installs: on PATH only in a pane
+# how focus() says that it went there: it is in front, or - when nothing says
+# which window is (Rex, with several) - it was asked for
+WENT = ("focused ", "asked Rex for ")
+_CORE_GRAPHICS = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
+_CORE_FOUNDATION = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
+
+
+def _on_screen():
+    """(pid, layer) of each window on the screen, by the window server's word -
+    no permission is needed for that much - or None when it cannot be asked."""
+    ref, number = ctypes.c_void_p, 4                    # kCFNumberSInt64Type
+    try:
+        cg, cf = ctypes.CDLL(_CORE_GRAPHICS), ctypes.CDLL(_CORE_FOUNDATION)
+        for fn, gives, takes in (
+                (cg.CGWindowListCopyWindowInfo, ref, [ctypes.c_uint32, ctypes.c_uint32]),
+                (cf.CFArrayGetCount, ctypes.c_long, [ref]),
+                (cf.CFArrayGetValueAtIndex, ref, [ref, ctypes.c_long]),
+                (cf.CFDictionaryGetValue, ref, [ref, ref]),
+                (cf.CFNumberGetValue, ctypes.c_bool, [ref, ctypes.c_long, ref]),
+                (cf.CFRelease, None, [ref])):
+            fn.restype, fn.argtypes = gives, takes
+        keys = [ref.in_dll(cg, name) for name in ("kCGWindowOwnerPID", "kCGWindowLayer")]
+    except (OSError, AttributeError, ValueError):
+        return None
+    listed = cg.CGWindowListCopyWindowInfo(1 | 16, 0)   # on the screen, without the desktop
+    if not listed:
+        return None
+
+    def value(window, key):
+        held, out = cf.CFDictionaryGetValue(window, key), ctypes.c_int64(-1)
+        if held:
+            cf.CFNumberGetValue(held, number, ctypes.byref(out))
+        return out.value
+    try:
+        return [tuple(value(cf.CFArrayGetValueAtIndex(listed, i), key) for key in keys)
+                for i in range(cf.CFArrayGetCount(listed))]
+    finally:
+        cf.CFRelease(listed)
+
+
+def windows_of(pids):
+    """How many ordinary windows these processes have on the screen, or None
+    when nothing says."""
+    there = _on_screen()
+    return None if there is None else sum(1 for pid, layer in there if pid in pids and layer == 0)
+
+
 REX_CLI = os.path.expanduser("~/Library/Application Support/com.superlogical.rex/RexServer/"
                              "Versions/Current/Rex Server.app/Contents/MacOS/rex")
 
@@ -929,8 +977,14 @@ class Rex(App):
             view = self._call(end, "session.view", {"session_id": sid})
             front = next((w.get("focused_block_id") for w in view.get("windows") or []
                           if w.get("window_id") == view.get("active_window_id")), None)
-            return (f"focused {device}" if front == block["block_id"]
-                    else f"asked for {device} but landed on another pane")
+            if front != block["block_id"]:
+                return f"asked for {device} but landed on another pane"
+            # a tab pulled out into a window of its own is not brought to the front,
+            # nor is the main window over that one - and Rex does not say so
+            if (windows_of(self.pids_in(table)) or 0) > 1:
+                return (f"{WENT[1]}{device} - not in front? Look in Rex's main window, and click"
+                        " Go to Window if you see it there")
+            return f"focused {device}"
         said, trouble = self._within(deadline, go)
         return trouble or said
 

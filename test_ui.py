@@ -2179,6 +2179,44 @@ class TestTheStatusSaysWhichSessionItWent(UiTest):
                           "say which session, in the words you picked it by")
 
 
+class TestAJumpThatCannotBeChecked(UiTest):
+    """Rex takes the request, and does not say which of its windows is in front."""
+
+    ASKED = (ui.engine.terms.WENT[1] + "/dev/ttys022 - not in front? Look in Rex's main window")
+
+    async def after_enter(self, answer):
+        app = self.app(adapter=FakeAdapter(answer=answer))
+        looked = []
+        real = app.looked_at
+        app.looked_at = lambda row, ts: (looked.append(row.get("sessionId")), real(row, ts))
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.pause()
+            await pilot.press("enter")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            return app.status, app.note, looked
+
+    async def test_it_says_what_to_do_until_a_key(self):
+        status, note, looked = await self.after_enter(self.ASKED)
+        self.assertEqual(status, "")
+        self.assertIn("not in front? Look in Rex's main window", note)
+        self.assertIn("Issue 204", note, "in the words you picked it by")
+        self.assertNotIn("ttys022", note)
+        self.assertNotIn("went to", note)
+        self.assertTrue(looked, "it is where you asked to go: the row is looked at")
+
+    async def test_one_that_landed_says_where_it_went(self):                # control
+        status, note, looked = await self.after_enter("focused /dev/ttys022")
+        self.assertIn("went to", status)
+        self.assertEqual(note, "")
+        self.assertTrue(looked)
+
+    async def test_one_that_did_not_is_no_look(self):                       # control
+        status, _note, looked = await self.after_enter("Rex did not answer in 5s")
+        self.assertIn("did not answer", status)
+        self.assertEqual(looked, [])
+
+
 class StuckCollector(FakeCollector):
     """A first scan that does not come back until the test lets it go."""
 
@@ -11929,7 +11967,8 @@ class TestAReopenEndsAPark(ParkTest):
             self.assertEqual(got, ["parked"])
 
     async def test_a_reopen_that_found_it_running_unparks_it_too(self):
-        for answer in ("focused s022", "attached in a new window"):
+        for answer in ("focused s022", "attached in a new window",
+                       ui.engine.terms.WENT[1] + "/dev/ttys022"):
             with self.subTest(answer=answer):
                 self.unparks.clear()
                 self.parked_on_disk()

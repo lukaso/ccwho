@@ -397,7 +397,7 @@ def _focus(row):
         print(f"ccwho open: {engine.terms.no_app(tty)}", file=sys.stderr)
         return 1
     out = engine.terms.focus(app, tty, ACTION_DEADLINE)
-    if out.startswith("focused"):
+    if out.startswith(engine.terms.WENT):
         print(out)
         return 0
     print(f"ccwho open: {out}", file=sys.stderr)

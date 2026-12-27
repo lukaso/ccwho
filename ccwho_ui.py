@@ -3374,7 +3374,7 @@ class CcwhoUi(App):
         header is one line, and a narrow window cut the reason off (review 2)."""
         self.reopening_sid = ""
         self.landed(text, row, jump)
-        if not text.startswith(("reopened", "focused", "attached")):
+        if not text.startswith(("reopened", "attached", *engine.terms.WENT)):
             self.note, self.note_at, self.status = self.status, time.monotonic(), ""
             self.paint_header(self.groups())
             return
@@ -3398,7 +3398,7 @@ class CcwhoUi(App):
         Only the LATEST jump's answer ends it. An older one landing while a
         newer row blinks keeps its review for later; a failed jump is not a
         look - "iTerm2 did not answer" showed you nothing."""
-        worked = text.startswith(("focused", "attached"))
+        worked = text.startswith(("attached", *engine.terms.WENT))
         if worked and row.get("sessionId"):
             self.reviewing[row["sessionId"]] = row
         latest = jump == self.jumps
@@ -3407,6 +3407,9 @@ class CcwhoUi(App):
         if latest or not worked:
             # an older jump that worked is not the window in front: say nothing
             self.said(text, row)
+            if text.startswith(engine.terms.WENT[1]):
+                # what to do when it is not in front: read after you looked there
+                self.note, self.note_at, self.status = self.status, time.monotonic(), ""
         if latest:
             self.mark_acting("")        # it is open: stop saying it is opening
             held, self.held = self.held, None
@@ -3445,6 +3448,10 @@ class CcwhoUi(App):
                     or row.get("name") or "")
             text = (f"went to {engine.brief.short_id(row.get('sessionId', ''))}"
                     f"  {engine.truncate(name, 40)}")
+        elif row is not None and text.startswith(engine.terms.WENT[1]):
+            text = (f"{engine.terms.WENT[1]}{engine.brief.short_id(row.get('sessionId', ''))}"
+                    f"  {engine.truncate(row.get('tab_title') or row.get('title') or row.get('name') or '', 40)}"
+                    + text[text.find(" - "):])
         elif row is not None and text == f"reopened {row.get('sessionId', '')}":
             # what `ccwho open` says, with the whole id: the row's short id and title
             text = (f"reopened {engine.brief.short_id(row.get('sessionId', ''))}"

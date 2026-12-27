@@ -38,6 +38,11 @@ def setUpModule():
     import os
     import shutil
     import tempfile
+    # where a new window opens is where you are (terms.default_app): not the
+    # terminal these tests happen to run in
+    here = mock.patch.dict(os.environ, {"TERM_PROGRAM": "iTerm.app"})
+    here.start()
+    _UNPIN.append(here.stop)
     parks = tempfile.mkdtemp(prefix="ccwho-test-parks-")
     os.environ["CCWHO_DIR"] = parks
     _UNPIN.append(lambda: (os.environ.pop("CCWHO_DIR", None), shutil.rmtree(parks, True)))

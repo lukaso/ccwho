@@ -2763,7 +2763,7 @@ def open_session(argv, from_index=False, live_only=False):
             print(f"ccwho open: not reopening {sid} - {why}", file=sys.stderr)
             return 1
         app = window_app(sid)                    # the app it was saved in, else where you are
-        why = engine.terms.resuming(app)
+        why = engine.terms.resuming(app, status.get("seen_at"))
         if why:
             print(f"ccwho open: not reopening {sid} - {why}", file=sys.stderr)
             return 1
@@ -4835,7 +4835,7 @@ def restore(argv):
                 groups.setdefault(app.key, []).append(e_)
             # what Rex may still resume itself is left to it, its claim let go
             for app in terms.APPS:
-                why = terms.resuming(app) if app.key in groups else ""
+                why = terms.resuming(app, status.get("seen_at")) if app.key in groups else ""
                 for e_ in groups.pop(app.key) if why else ():
                     waiting = True
                     print(f"ccwho restore: left to {terms.REX.label}: {_named(e_)} - {why}", file=sys.stderr)

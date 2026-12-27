@@ -3203,7 +3203,7 @@ class TestARestoreIntoRex(unittest.TestCase):
         self.typed, self.claims = [], []
         rex = self.rex = runner.engine.terms.REX
         testkit.patch(self, rex, "present", lambda: True)
-        testkit.patch(self, rex, "resuming", lambda saved: "")
+        testkit.patch(self, rex, "resuming", lambda saved, seen_at: "")
         testkit.patch(self, rex, "tabs", lambda n, deadline: ([("s", f"b{i}") for i in range(n)], ""))
         self.answers = {}
 
@@ -3291,20 +3291,20 @@ class TestARestoreIntoRex(unittest.TestCase):
     WHY = "Rex started 12 s ago and may resume it itself - try again in 48 s"
 
     def test_what_rex_may_resume_is_left_to_it(self):
-        testkit.patch(self, self.rex, "resuming", lambda saved: self.WHY)
+        testkit.patch(self, self.rex, "resuming", lambda saved, seen_at: self.WHY)
         rc, out = self._restore_open()
         self.assertEqual((rc, self.typed, self.runs), (1, [], []))
         self.assertIn(f"ccwho restore: left to Rex: a - {self.WHY}\n", out)
         self.assertIn(f"ccwho restore: left to Rex: b - {self.WHY}\n", out)
         self.assertEqual((self.claim(self.A), self.claim(self.B)), ({}, {}))    # it can be tried again
-        testkit.patch(self, self.rex, "resuming", lambda saved: self.WHY if saved else "")
+        testkit.patch(self, self.rex, "resuming", lambda saved, seen_at: self.WHY if saved else "")
         self.saved("terminal", "rex")                           # the other app's still open
         rc, out = self._restore_open()
         self.assertEqual((rc, len(self.runs), self.typed), (0, 1, []))
 
     def test_one_saved_in_another_app_waits_too_while_rex_starts(self):
         # moved to Rex since the save: Rex resumes it, whatever the save says
-        testkit.patch(self, self.rex, "resuming", lambda saved: "" if saved else self.WHY)
+        testkit.patch(self, self.rex, "resuming", lambda saved, seen_at: "" if saved else self.WHY)
         self.saved("iterm2", "terminal")
         rc, out = self._restore_open()
         self.assertEqual((rc, self.runs, self.typed), (1, [], []))
@@ -3314,6 +3314,29 @@ class TestARestoreIntoRex(unittest.TestCase):
             rc = runner.open_session([self.A])
         self.assertEqual((rc, self.runs, self.claim(self.A)), (1, [], {}))
         self.assertIn(self.WHY, out.getvalue())
+
+    def test_rex_is_asked_about_the_moment_the_list_was_read(self):
+        asked, began = [], time.time()
+        testkit.patch(self, self.rex, "resuming", lambda saved, seen_at: asked.append(seen_at) or "")
+        real = runner.engine.collect
+
+        def slow(**k):
+            time.sleep(0.2)
+            return real(**k)
+        testkit.patch(self, runner.engine, "collect", slow)
+        self._restore_open()
+        restored, asked[:] = list(asked), []
+        between = time.time()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            runner._LOCAL.__dict__.clear()
+            runner.open_session(["33333333-3333-4333-8333-333333333333"])
+            for name in os.listdir(os.path.join(self.tmp, "launching")):
+                os.remove(os.path.join(self.tmp, "launching", name))
+            between = time.time()
+            runner.open_session([self.A])
+        self.assertTrue(restored and asked)
+        self.assertLess(max(restored) - began, 0.15)
+        self.assertLess(max(asked) - between, 0.15)
 
     def test_no_time_left_sends_nothing_and_says_so_once(self):
         testkit.patch(self, runner, "restore_deadline", lambda n: 0.0)
@@ -3361,13 +3384,13 @@ class TestARestoreIntoRex(unittest.TestCase):
 
     def test_o_says_to_open_rex(self):
         down = "Rex does not run, and may resume it itself when it starts - open Rex, then try again in 60 s"
-        testkit.patch(self, self.rex, "resuming", lambda saved: down if saved else "")
+        testkit.patch(self, self.rex, "resuming", lambda saved, seen_at: down if saved else "")
         self.saved("terminal", "rex")
         self.assertEqual(runner.reopen_saved(), "reopened 1: in a new window, 1 left to Rex - open Rex, then"
                                                 " run it again in a minute if it does not appear")
 
     def test_o_says_so(self):
-        testkit.patch(self, self.rex, "resuming", lambda saved: self.WHY if saved else "")
+        testkit.patch(self, self.rex, "resuming", lambda saved, seen_at: self.WHY if saved else "")
         self.saved("terminal", "rex")
         self.assertEqual(runner.reopen_saved(), "reopened 1: in a new window, 1 left to Rex - run it again"
                                                     " in a minute if it does not appear")
@@ -3376,7 +3399,7 @@ class TestARestoreIntoRex(unittest.TestCase):
 
     def test_open_leaves_it_too(self):
         for why, typed in ((self.WHY, 0), ("", 1)):                     # and a control
-            testkit.patch(self, self.rex, "resuming", lambda saved: why)
+            testkit.patch(self, self.rex, "resuming", lambda saved, seen_at: why)
             out = io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
                 rc = runner.open_session([self.A])

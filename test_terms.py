@@ -630,11 +630,63 @@ class TestANewTabInRex(unittest.TestCase):
                 self.assertEqual(sorted(line for _b, line in typed), ["a\n", "b\n"])
                 self.assertEqual(len({b for b, _line in typed}), 2, typed)
 
+    def test_an_open_during_a_restore_gets_a_tab_of_its_own(self):
+        # a restore's later tabs are made one by one, with the lock let go: an
+        # open that waited took one of them for its own (review 2 of phase 3)
+        for count in (6, 10):
+            with self.subTest(count=count):
+                self.rex()
+                blocks, due, lock, serial = {"block:old"}, [], threading.Lock(), iter(range(99))
+
+                def call(end, method, args=None):
+                    time.sleep(0.01)
+                    with lock:
+                        for _when, block in [d for d in due if d[0] <= time.monotonic()]:
+                            blocks.add(block)
+                        if method == "client.perform" and args["action"] == "client.tab.new":
+                            due.append((time.monotonic() + 0.1, f"block:t{next(serial)}"))
+                        if method == "session.new_window":
+                            blocks.add(f"block:w{next(serial)}")
+                            return {"block_ids": [f"block:w{max(int(b[7:]) for b in blocks if b[6] == 'w')}"]}
+                        return {"sessions": [{"session_id": "session:s1"}],
+                                "blocks": [{"block_id": b, "window_id": "w", "creator_name":
+                                            "com.superlogical.terminal"} for b in sorted(blocks)],
+                                "clients": [TestAJumpToARexPane.MAC]}
+                testkit.patch(self, terms.REX, "_call", call)
+                testkit.patch(self, engine.terms, "REX_TAB_WAIT", 2.0)
+                got = {}
+                threads = [threading.Thread(target=lambda n=n: got.update({n: terms.REX.tabs(n, 10.0)}))
+                           for n in (count, 1)]
+                threads[0].start()
+                time.sleep(0.05)
+                threads[1].start()
+                for t in threads:
+                    t.join(12)
+                self.assertEqual([trouble for _tabs, trouble in got.values()], ["", ""])
+                every = [b for tabs, _t in got.values() for _s, b in tabs]
+                self.assertEqual((len(every), len(set(every))), (count + 1, count + 1))
+
+    def test_a_new_session_too_slow_to_show_is_closed(self):
+        self.rex(new_tab=self.NOT_HERE)
+        real, asked = terms.REX._call, []
+
+        def call(end, method, args=None):
+            if method == "client.perform" and args["action"] == "session.select":
+                time.sleep(max(0.0, end - time.monotonic()))                # it uses up all of it
+                raise subprocess.TimeoutExpired("rex", 1)
+            asked.append(method)
+            return real(end, method, args)
+        testkit.patch(self, terms.REX, "_call", call)
+        self.assertEqual(terms.open_window(terms.REX, "claude", 0.5), "Rex did not answer in 0.5s")
+        self.assertEqual(self.did("session.destroy"), [("session.destroy", {"session_id": "session:new"})])
+
     def test_another_open_that_never_ends_does_not_hang_it(self):
         self.rex()
         with terms.REX._one_tab_at_a_time(time.monotonic() + 1):
+            began = time.monotonic()
             self.assertEqual(terms.open_window(terms.REX, "claude", 0.3),
                              "another ccwho is opening a tab in Rex - try again")
+            self.assertLess(time.monotonic() - began, 3.0)
         self.assertEqual(self.world["typed"], [])
 
     def test_a_tab_you_opened_too_is_not_guessed_at(self):
@@ -667,7 +719,7 @@ class TestRexResumesItsOwn(unittest.TestCase):
     2026-12-27 (server 1.0.1) after a stop and after a kill: 4 s until `claude`
     runs, and until then nothing Rex or ps says shows that it will."""
 
-    def said(self, rc=0, out="", now=1_800_000_000.0, saved=True, tool=__file__):
+    def said(self, rc=0, out="", now=1_800_000_000.0, saved=True, tool=__file__, seen_at=None):
         testkit.patch(self, engine.terms, "REX_CLI", tool)
         testkit.patch(self, engine.terms, "time", mock.Mock(wraps=time, monotonic=lambda: 0.0,
                                                               time=lambda: now))
@@ -675,7 +727,7 @@ class TestRexResumesItsOwn(unittest.TestCase):
             testkit.patch(self, subprocess, "run", mock.Mock(side_effect=rc))
         else:
             testkit.patch(self, subprocess, "run", lambda argv, **k: subprocess.CompletedProcess(argv, rc, out, ""))
-        return terms.REX.resuming(saved)
+        return terms.REX.resuming(saved, seen_at)
 
     def test_not_while_it_starts(self):
         # 1800000000 is 2027-01-15T08:00:00Z
@@ -712,6 +764,17 @@ class TestRexResumesItsOwn(unittest.TestCase):
         self.said(rc=4)
         self.assertIn("open Rex", terms.resuming(terms.REX))
 
+    def test_the_time_counts_to_when_the_list_was_read(self):
+        # read 26 s after the start, resumed at 30 s, asked at 61 s: the list
+        # does not have the session, and it runs (review 2 of phase 3)
+        up_61 = json.dumps({"started_at": "2027-01-15T07:58:59Z"})
+        for saved in (True, False):
+            self.assertEqual(self.said(out=up_61, saved=saved, seen_at=1_800_000_000.0 - 35),
+                             "Rex was starting when ccwho read which sessions run, and may resume it itself"
+                             " - run it again")
+            self.assertEqual(self.said(out=up_61, saved=saved, seen_at=1_800_000_000.0 - 1), "")
+        self.assertIn("run it again", terms.resuming(terms.ITERM2, 1_800_000_000.0 - 35))
+
     def test_a_mac_with_no_rex_asks_nothing(self):                      # control
         testkit.patch(self, engine.terms, "REX_CLI", "/nowhere/rex")
         testkit.patch(self, subprocess, "run", lambda *a, **k: self.fail(f"ran {a}"))
@@ -734,7 +797,7 @@ class TestRexResumesItsOwn(unittest.TestCase):
         self.assertIn("in 48 s", self.said(out=json.dumps({"started_at": "2027-01-15T07:59:48Z"})))
 
     def test_the_other_apps_resume_nothing(self):                       # control
-        self.assertEqual((terms.ITERM2.resuming(True), terms.TERMINAL.resuming(True)), ("", ""))
+        self.assertEqual((terms.ITERM2.resuming(True, 1.0), terms.TERMINAL.resuming(True, 1.0)), ("", ""))
 
 
 class TestAJumpToARexPane(unittest.TestCase):

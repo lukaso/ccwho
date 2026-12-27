@@ -144,10 +144,12 @@ class App:
         """installed(), for a caller that also knows an app told by_tool."""
         return self.installed()
 
-    def resuming(self, saved):
+    def resuming(self, saved, seen_at):
         """Why a session is not to be reopened now: this app may still resume it
         itself, and then two run on one transcript. "" when it will not.
-        `saved`: this app is the one it is known to have been in."""
+        `saved`: this app is the one it is known to have been in. `seen_at`:
+        when the list that does not show it running began to be read (None:
+        now)."""
         return ""
 
     def open_window(self, cmd, deadline):
@@ -719,13 +721,15 @@ class Rex(App):
         except (LookupError, TypeError, AttributeError, ValueError):
             return None, "Rex said something ccwho cannot read"
 
-    def resuming(self, saved, deadline=5.0):
+    def resuming(self, saved, seen_at, deadline=5.0):
         """After its server starts, Rex resumes the Claude Code sessions its
         panes ran - and until each runs, neither Rex nor ps says that it will.
         So nothing is reopened for REX_RESUMES from that start: a session moved
         to Rex since the last save is known by another app's name. One known to
         be Rex's (`saved`) also waits while Rex does not run, or cannot be
-        asked; that stops no one who has Rex and does not use it."""
+        asked; that stops no one who has Rex and does not use it. The time
+        counts to `seen_at`: a list read before Rex resumed one does not show
+        it, however long ago that is by now."""
         if not saved and not os.path.isfile(REX_CLI):
             return ""
         wait = int(REX_RESUMES)
@@ -740,8 +744,10 @@ class Rex(App):
                 raise
             began = calendar.timegm(time.strptime(started[:19], "%Y-%m-%dT%H:%M:%S"))
             up = max(0, int(time.time() - began))
-            return (f"Rex started {up} s ago and may resume it itself - try again in {wait - up} s"
-                    if up < wait else "")
+            if up < wait:
+                return f"Rex started {up} s ago and may resume it itself - try again in {wait - up} s"
+            return ("Rex was starting when ccwho read which sessions run, and may resume it itself"
+                    " - run it again" if seen_at is not None and seen_at - began < wait else "")
         said, trouble = self._within(deadline, ask)
         if trouble:
             return f"could not tell whether Rex resumes it itself ({trouble})" if saved else ""
@@ -764,8 +770,8 @@ class Rex(App):
 
     @contextlib.contextmanager
     def _one_tab_at_a_time(self, end):
-        """One ccwho at a time looks for its new tab: of two, one would take the
-        other's for its own, and type into it."""
+        """One ccwho at a time makes tabs, all of its own: of two, one would take
+        a tab of the other's for its own, and type into it."""
         os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
         fd = os.open(os.path.join(STATE_DIR, "rex-tab.lock"), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
         try:
@@ -782,10 +788,6 @@ class Rex(App):
             os.close(fd)
 
     def _new_tab(self, end):
-        with self._one_tab_at_a_time(end):
-            return self._make_tab(end)
-
-    def _make_tab(self, end):
         """(session, block) of a new tab with a shell in it: in the session the
         app shows - only the app knows which, so its own New Tab makes it, and
         what is there after it and was not before is the tab. Behind another
@@ -811,9 +813,9 @@ class Rex(App):
             try:
                 self._show(client, made["session_id"], tab["window_id"], end)
             except (_RexSaid, subprocess.TimeoutExpired):
-                # nobody would see it, or end it
+                # nobody would see it, or end it. On a time of its own: `end` may be past
                 with contextlib.suppress(_RexSaid, subprocess.TimeoutExpired):
-                    self._call(end, "session.destroy", {"session_id": made["session_id"]})
+                    self._call(time.monotonic() + REX_PANE_WAIT, "session.destroy", {"session_id": made["session_id"]})
                 raise
             return made["session_id"], tab["block_ids"][0]
         until = min(end, time.monotonic() + REX_TAB_WAIT)
@@ -833,11 +835,12 @@ class Rex(App):
         made = []
 
         def make(end):
-            made.append(self._new_tab(end))
-            while len(made) < count:
-                tab = self._call(end, "session.new_window", {
-                    "session_id": made[0][0], "layout": self.shell, "focus": False})
-                made.append((made[0][0], tab["block_ids"][0]))
+            with self._one_tab_at_a_time(end):
+                made.append(self._new_tab(end))
+                while len(made) < count:
+                    tab = self._call(end, "session.new_window", {
+                        "session_id": made[0][0], "layout": self.shell, "focus": False})
+                    made.append((made[0][0], tab["block_ids"][0]))
         return made, self._within(deadline, make)[1]
 
     def _type(self, tab, line, end):
@@ -866,7 +869,11 @@ class Rex(App):
         return "macOS did not bring Rex to the front"
 
     def open_window(self, cmd, deadline):
-        return self._within(deadline, lambda end: self._type(self._new_tab(end), cmd, end))[1]
+        def go(end):
+            with self._one_tab_at_a_time(end):
+                tab = self._new_tab(end)
+            self._type(tab, cmd, end)
+        return self._within(deadline, go)[1]
 
     def _pane(self, pid, end):
         """(session, its pane) whose first process is `pid`, by Rex's own word -
@@ -940,11 +947,11 @@ APP_PATHS = {"iterm2": ["/Applications/iTerm.app", "~/Applications/iTerm.app"],
              "rex": ["/Applications/Rex.app", "~/Applications/Rex.app"]}
 
 
-def resuming(app):
+def resuming(app, seen_at=None):
     """Why a session about to be opened in `app` - the one it was saved in, or
     where you are - is not to be opened now, or "": an app may still resume it
-    itself (App.resuming), and not only this one."""
-    return next((why for a in APPS for why in [a.resuming(a.key == app.key)] if why), "")
+    itself (App.resuming, which says what `seen_at` is), and not only this one."""
+    return next((why for a in APPS for why in [a.resuming(a.key == app.key, seen_at)] if why), "")
 
 
 def default_app(env, snapshot=None, installed=None, by_tool=False):

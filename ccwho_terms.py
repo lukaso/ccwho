@@ -578,6 +578,7 @@ end run
 WENT = ("focused ", "asked Rex for ")
 WINDOW_SIZE = 100       # points: Rex's helper windows are 30 to 64 high (1.0.2)
 _CORE_GRAPHICS = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
+_UTF8 = 0x08000100              # kCFStringEncodingUTF8
 _CORE_FOUNDATION = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
 
 
@@ -621,6 +622,114 @@ def _all_windows():
                 (cf.CFArrayGetValueAtIndex(listed, i) for i in range(cf.CFArrayGetCount(listed)))]
     finally:
         cf.CFRelease(listed)
+
+
+_APPLICATION_SERVICES = "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
+
+
+class _AppWindows:
+    """A running app's windows through Accessibility: their titles, whether one
+    shows a terminal, and one brought up. Each answer is waited for until `end`
+    at most. What macOS hands over is held until close()."""
+
+    def __init__(self, ax, cf, pid, end):
+        self.ax, self.cf, self.end, self.held = ax, cf, end, []
+        self.app = self._hold(ax.AXUIElementCreateApplication(pid))
+
+    def _hold(self, ref):
+        if ref:
+            self.held.append(ref)
+        return ref
+
+    def close(self):
+        while self.held:
+            self.cf.CFRelease(self.held.pop())
+
+    def _name(self, text):
+        return self._hold(self.cf.CFStringCreateWithCString(None, text.encode(), _UTF8))
+
+    def _get(self, element, name):
+        left = self.end - time.monotonic()
+        if left <= 0:
+            return None
+        self.ax.AXUIElementSetMessagingTimeout(element, min(left, 1.0))
+        out = ctypes.c_void_p()
+        failed = self.ax.AXUIElementCopyAttributeValue(element, self._name(name), ctypes.byref(out))
+        return None if failed else self._hold(out.value)
+
+    def _text(self, element, name):
+        ref = self._get(element, name)
+        if not ref or self.cf.CFGetTypeID(ref) != self.cf.CFStringGetTypeID():
+            return ""
+        room = ctypes.create_string_buffer(4096)
+        return (room.value.decode("utf-8", "replace")
+                if self.cf.CFStringGetCString(ref, room, len(room), _UTF8) else "")
+
+    def _list(self, element, name):
+        ref = self._get(element, name)
+        if not ref or self.cf.CFGetTypeID(ref) != self.cf.CFArrayGetTypeID():
+            return []
+        return [self.cf.CFArrayGetValueAtIndex(ref, i) for i in range(self.cf.CFArrayGetCount(ref))]
+
+    def titles(self):
+        return [(w, self._text(w, "AXTitle")) for w in self._list(self.app, "AXWindows")]
+
+    def shows_a_terminal(self, window):
+        look = [window]
+        for element in look:                    # grows as it goes: nearest first
+            if self._text(element, "AXRole") == "AXTextArea":
+                return True
+            if len(look) < 1000:
+                look += self._list(element, "AXChildren")
+        return False
+
+    def bring_up(self, window):
+        self.ax.AXUIElementPerformAction(window, self._name("AXRaise"))
+        self.ax.AXUIElementSetAttributeValue(window, self._name("AXMain"),
+                                             ctypes.c_void_p.in_dll(self.cf, "kCFBooleanTrue"))
+
+    def in_front(self, window):
+        """Is it the one the app has in front of its others?"""
+        main = self._get(self.app, "AXMainWindow")
+        return bool(main) and self.cf.CFEqual(main, window)
+
+
+@contextlib.contextmanager
+def app_windows(pid, end):
+    """The app's _AppWindows, or None: macOS gives them only to a program run in
+    an app it lets control the Mac (Accessibility). It is not asked for that
+    here - it is a lot to give for one window, and yours to choose."""
+    ref, whole = ctypes.c_void_p, ctypes.c_long
+    try:
+        ax, cf = ctypes.CDLL(_APPLICATION_SERVICES), ctypes.CDLL(_CORE_FOUNDATION)
+        for fn, gives, takes in (
+                (ax.AXIsProcessTrusted, ctypes.c_bool, []),
+                (ax.AXUIElementCreateApplication, ref, [ctypes.c_int]),
+                (ax.AXUIElementSetMessagingTimeout, ctypes.c_int32, [ref, ctypes.c_float]),
+                (ax.AXUIElementCopyAttributeValue, ctypes.c_int32, [ref, ref, ref]),
+                (ax.AXUIElementSetAttributeValue, ctypes.c_int32, [ref, ref, ref]),
+                (ax.AXUIElementPerformAction, ctypes.c_int32, [ref, ref]),
+                (cf.CFStringCreateWithCString, ref, [ref, ctypes.c_char_p, ctypes.c_uint32]),
+                (cf.CFStringGetCString, ctypes.c_bool, [ref, ctypes.c_char_p, whole, ctypes.c_uint32]),
+                (cf.CFGetTypeID, ctypes.c_ulong, [ref]),
+                (cf.CFStringGetTypeID, ctypes.c_ulong, []),
+                (cf.CFArrayGetTypeID, ctypes.c_ulong, []),
+                (cf.CFArrayGetCount, whole, [ref]),
+                (cf.CFArrayGetValueAtIndex, ref, [ref, whole]),
+                (cf.CFEqual, ctypes.c_bool, [ref, ref]),
+                (cf.CFRelease, None, [ref])):
+            fn.restype, fn.argtypes = gives, takes
+        allowed = ax.AXIsProcessTrusted()
+    except (OSError, AttributeError):
+        allowed = False
+    if not allowed:
+        yield None
+        return
+    windows = _AppWindows(ax, cf, pid, end)
+    try:
+        yield windows
+    finally:
+        windows.close()
 
 
 def windows_of(pids):
@@ -969,9 +1078,37 @@ class Rex(App):
             raise trouble[0]
         return found[0] if found else None
 
+    def _window(self, windows, session, block_id, end):
+        """The window that shows the tab whose focused pane is `block_id`, or None.
+        Rex names a window after that pane and the session. One that only says
+        that the tab is open in another window has the same name, and no terminal."""
+        if windows is None:
+            return None
+        title = self._call(end, "block.method", {"session_id": session["session_id"],
+                                                 "block_id": block_id, "method": "title"}).get("title")
+        name = f"{title} - {session.get('label')}"
+        return next((w for w, its in windows.titles() if title and its == name
+                     and windows.shows_a_terminal(w)), None)
+
+    @staticmethod
+    def _soon(end, ask):
+        """What ask() answers once it answers something, within REX_TAB_WAIT."""
+        until = min(end, time.monotonic() + REX_TAB_WAIT)
+        while True:
+            said = ask()
+            if said or time.monotonic() >= until:
+                return said
+            time.sleep(0.05)
+
     def jump(self, device, deadline):
         def go(end):
             table, rows = self._processes(end)
+            client = self._app_client(table, end)
+            app = next(iter(self.pids_in(table)))
+            with app_windows(app, end) as windows:
+                return there(table, rows, client, windows, end)
+
+        def there(table, rows, client, windows, end):
             pid = self.owners_in(table, rows).get(short_tty_full(device))
             pane = self._pane(pid, end) if pid else None
             if pane is None:
@@ -980,9 +1117,20 @@ class Rex(App):
             if session.get("label") == self.quick_session:
                 return "it is in Rex's quick terminal - open that"
             sid = session["session_id"]
-            # first what can be refused: then nothing has moved
-            self._show(self._app_client(table, end), sid, block["window_id"], end)
+            window = None
+            if windows is not None:         # the tab, by the pane it has in front now
+                tabs = self._call(end, "session.view", {"session_id": sid}).get("windows") or []
+                now = next((w.get("focused_block_id") for w in tabs
+                            if w.get("window_id") == block["window_id"]), None)
+                window = self._window(windows, session, now, end) if now else None
+            if window is None:
+                # first what can be refused: then nothing has moved
+                self._show(client, sid, block["window_id"], end)
             self._call(end, "session.focus_block", {"session_id": sid, "block_id": block["block_id"]})
+            if window is None and windows is not None:
+                window = self._soon(end, lambda: self._window(windows, session, block["block_id"], end))
+            if window is not None:
+                windows.bring_up(window)
             behind = self._front(end)
             if behind:
                 return f"Rex has it, but {behind}"
@@ -991,6 +1139,8 @@ class Rex(App):
                           if w.get("window_id") == view.get("active_window_id")), None)
             if front != block["block_id"]:
                 return f"asked for {device} but landed on another pane"
+            if window is not None and self._soon(end, lambda: windows.in_front(window)):
+                return f"focused {device}"
             # a tab pulled out into a window of its own is not brought to the front,
             # nor is the main window over that one - and Rex does not say so
             if (windows_of(self.pids_in(table)) or 0) > 1:

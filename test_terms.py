@@ -7,6 +7,7 @@ at the osascript the gate would start.
 from __future__ import annotations
 
 import ast
+import contextlib
 import json
 import os
 import re
@@ -848,6 +849,136 @@ class TestAnAppsWindowsAreCounted(unittest.TestCase):
         self.assertIsNone(terms.windows_of({510}))
 
 
+class SeenWindows:
+    """An app's windows as Accessibility gives them: name -> [title, has a terminal]."""
+
+    def __init__(self, on_select=None, stays=False, **windows):
+        self.windows, self.on_select, self.stays = windows, on_select, stays
+        self.calls, self.front = [], None
+
+    def titles(self):
+        if self.on_select and any(c[0] == "client.perform" for c in self.calls):
+            name, what = self.on_select
+            self.windows[name] = what
+        return [(name, title) for name, (title, _t) in self.windows.items()]
+
+    def shows_a_terminal(self, name):
+        return self.windows[name][1]
+
+    def bring_up(self, name):
+        self.calls.append(("raise", name))
+        self.front = None if self.stays else name
+
+    def in_front(self, name):
+        return self.front == name
+
+
+class TestARexWindowIsRaised(unittest.TestCase):
+    """Rex raises no window for another program: a tab in another window stayed
+    behind, or took the place of the one you were looking at. Through
+    Accessibility ccwho raises it, where macOS lets the terminal it runs in."""
+
+    def rex(self, **kw):
+        return TestAJumpToARexPane.rex(self, **kw)
+
+    PS, PHONE, CLI, MAC = (property(lambda self, name=name: getattr(TestAJumpToARexPane, name))
+                           for name in ("PS", "PHONE", "CLI", "MAC"))
+    MOVES = ("client.perform", "session.focus_block", "raise", "open")
+    B = "pane b - work"             # the tab of ttys058: its focused pane's title, its session's name
+
+    def went(self, seen, **kw):
+        calls = self.rex(windows=3, seen=seen, **kw)
+        return terms.focus(terms.REX, "ttys058", 5.0), [c[:2] for c in calls if c[0] in self.MOVES]
+
+    def test_the_window_that_shows_it_and_no_other_changes(self):
+        said, moved = self.went(SeenWindows(main=["x - other", True], out=[self.B, True]))
+        self.assertEqual(said, "focused /dev/ttys058")
+        self.assertEqual(moved, [("session.focus_block", {"session_id": "session:s1", "block_id": "block:b"}),
+                                 ("raise", "out"), ("open", ["-b", "com.superlogical.rex"])])
+
+    def test_not_the_one_that_says_it_is_in_another_window(self):
+        said, moved = self.went(SeenWindows(main=[self.B, False], out=[self.B, True]))
+        self.assertEqual((said, moved[1]), ("focused /dev/ttys058", ("raise", "out")))
+
+    def test_found_by_the_pane_its_tab_has_in_front_now(self):
+        # seven panes in one tab: the window is named after the one you were in
+        said, moved = self.went(SeenWindows(out=["pane c - work", True]), lands="block:c")
+        self.assertEqual(moved[:2], [("session.focus_block", {"session_id": "session:s1", "block_id": "block:b"}),
+                                     ("raise", "out")])
+
+    def test_one_no_window_shows_is_shown_and_that_window_raised(self):
+        # the window Rex shows it in is not the one it brings to the front
+        seen = SeenWindows(on_select=("main", [self.B, True]), main=["x - other", True], out=["y - other", True])
+        said, moved = self.went(seen)
+        self.assertEqual(said, "focused /dev/ttys058")
+        self.assertEqual([m[0] for m in moved], ["client.perform", "session.focus_block", "raise", "open"])
+        self.assertEqual(moved[2], ("raise", "main"))
+
+    def test_one_that_shows_only_the_notice_is_not_focused(self):
+        # its own window is on another desktop: Accessibility does not list it
+        testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
+        said, moved = self.went(SeenWindows(on_select=("main", [self.B, False]), main=["x - other", True]))
+        self.assertTrue(said.startswith(terms.WENT[1]), said)
+        self.assertNotIn("raise", [m[0] for m in moved])
+
+    def test_one_that_did_not_come_up_is_not_focused(self):
+        testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
+        said, _moved = self.went(SeenWindows(out=[self.B, True], stays=True))
+        self.assertTrue(said.startswith(terms.WENT[1]), said)
+
+    def test_a_name_that_only_begins_or_ends_like_it_is_another(self):
+        testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
+        said, moved = self.went(SeenWindows(a=["pane b - work 2", True], b=["a pane b - work", True]))
+        self.assertNotIn("raise", [m[0] for m in moved])
+        self.assertTrue(said.startswith(terms.WENT[1]), said)
+
+    def test_no_remote_control_is_needed_for_a_window_that_shows_it(self):
+        no = {"client.perform": (1, "", "Turn on Remote Control in its Settings. (status=403 code=refused)")}
+        said, _moved = self.went(SeenWindows(out=[self.B, True]), fail=no)
+        self.assertEqual(said, "focused /dev/ttys058")
+        said, moved = self.went(SeenWindows(out=["x - other", True]), fail=no)      # control
+        self.assertIn("Remote Control", said)
+        self.assertEqual([m[0] for m in moved], ["client.perform"])
+
+    def test_an_app_that_names_no_pane_is_not_matched(self):
+        # a shell names nothing: " - work" is no name to look for
+        testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
+        testkit.patch(self, terms.REX, "_call", lambda end, method, args=None: {"title": ""})
+        seen = SeenWindows(out=[" - work", True])
+        self.assertIsNone(terms.REX._window(seen, {"session_id": "s", "label": "work"}, "block:b", 1.0))
+
+    def test_what_macos_hands_over_is_given_back(self):
+        freed, made = [], iter(range(1, 99))
+        cf = mock.Mock(CFRelease=freed.append, CFStringCreateWithCString=lambda *a: next(made))
+        ax = mock.Mock(AXUIElementCreateApplication=lambda pid: next(made),
+                       AXUIElementCopyAttributeValue=lambda *a: 1)
+        windows = terms._AppWindows(ax, cf, 510, time.monotonic() + 5)
+        self.assertEqual(windows.titles(), [])
+        windows.close()
+        self.assertEqual(sorted(freed), [1, 2])                         # the app and a name, once each
+        windows.close()
+        self.assertEqual(len(freed), 2)
+
+    def test_macos_is_not_asked_after_the_deadline(self):
+        ax = mock.Mock(AXUIElementCreateApplication=lambda pid: 1)
+        windows = terms._AppWindows(ax, mock.Mock(), 510, time.monotonic() - 1)
+        self.assertEqual(windows.titles(), [])
+        self.assertFalse(ax.AXUIElementCopyAttributeValue.called)
+
+    def test_without_the_permission_it_is_as_before(self):                 # control
+        said, moved = self.went(None)
+        self.assertTrue(said.startswith(terms.WENT[1]), said)
+        self.assertEqual([m[0] for m in moved], ["client.perform", "session.focus_block", "open"])
+
+    def test_no_permission_no_windows(self):
+        # the real one: asked whether it is allowed, and nothing asks you for it
+        with terms.app_windows(os.getpid(), time.monotonic() + 1) as seen:
+            self.assertIn(None if seen is None else seen.titles(), (None, []))
+        testkit.patch(self, engine.terms, "_APPLICATION_SERVICES", "/nowhere/ApplicationServices")
+        with terms.app_windows(os.getpid(), time.monotonic() + 1) as seen:
+            self.assertIsNone(seen)
+
+
 class TestAJumpToARexPane(unittest.TestCase):
     """Rex is told by its command line tool, never by Apple Event. The pane is
     the one whose first process is the tty's: Rex's own word, checked with ps."""
@@ -861,7 +992,7 @@ class TestAJumpToARexPane(unittest.TestCase):
            "principal": {"transport": "unix", "pid": 510}}
 
     def rex(self, clients=None, fail=None, lands="block:b", pids=None, ps=None, binary=True,
-            opens=0, nowhere=(), clock=None, others=(), windows=1):
+            opens=0, nowhere=(), clock=None, others=(), windows=1, seen=None):
         """A Rex with sessions s1 (panes a, b in windows w1, w2) and the quick
         terminal's; `fail` maps a method - or (method, id) for one session or pane -
         to (exit code, stdout, stderr) or an exception."""
@@ -879,6 +1010,8 @@ class TestAJumpToARexPane(unittest.TestCase):
                                           else "com.superlogical.terminal"},
                                          **({} if b in nowhere else {"window_id": w}))
                                     for b, w in blocks[args["session_id"]]]}
+            if method == "block.method" and args["method"] == "title":
+                return {"title": args["block_id"].replace("block:", "pane ")}
             if method == "block.method":
                 pid = pids.get(args["block_id"])
                 return {"child": {"pid": pid} if pid else None}
@@ -917,6 +1050,10 @@ class TestAJumpToARexPane(unittest.TestCase):
         testkit.patch(self, engine.terms, "REX_CLI", "/fake/rex")
         self.counted = []
         testkit.patch(self, engine.terms, "windows_of", lambda pids: self.counted.append(set(pids)) or windows)
+        if seen is not None:
+            seen.calls = calls
+        testkit.patch(self, engine.terms, "app_windows",
+                      lambda pid, end: contextlib.nullcontext(self.assertEqual(pid, 510) or seen))
         return calls
 
     MOVES = ("client.perform", "session.focus_block", "open")

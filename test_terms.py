@@ -1106,18 +1106,32 @@ class TestARexWindowIsRaised(unittest.TestCase):
                                 titles={"block:b": ""}, one_tab=True)
         self.assertNotIn("raise", [m[0] for m in moved])
 
-    def test_the_one_tab_without_a_name_is_the_window_no_other_tab_is(self):
-        both = dict(main=["pane a - work", True], out=["Node ~ - work", True])
-        said, moved = self.went(SeenWindows(**both), titles={"block:b": ""})
-        self.assertEqual((said, [m[0] for m in moved]), ("focused /dev/ttys058", self.RAISED))
-        self.assertEqual(moved[1], ("raise", "out"))
-        # the other tab has none either: it may be that one
+    def test_a_tab_without_a_name_among_others_is_not_proven(self):
+        # the window that is left over may be the other tab's, under a newer title
         testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
-        said, moved = self.went(SeenWindows(**both), titles={"block:b": "", "block:a": ""})
-        self.assertNotIn("raise", [m[0] for m in moved])
-        # only the other tab is shown
-        said, moved = self.went(SeenWindows(main=["pane a - work", True]), titles={"block:b": ""})
-        self.assertNotIn("raise", [m[0] for m in moved])
+        for windows in ({"main": ["pane a - work", True], "out": ["Node ~ - work", True]},
+                        {"main": ["npm test - work", True]}):
+            seen = SeenWindows(**windows)
+            said, moved = self.went(seen, titles={"block:b": ""})
+            self.assertTrue(said.startswith(terms.WENT[1]), said)
+            self.assertEqual([m[0] for m in moved], ["client.perform", "session.focus_block", "open"])
+            # nothing changes by waiting: it is asked once
+            self.assertEqual([c[1].get("method") for c in seen.calls if c[0] == "block.method"].count("title"), 1)
+
+    def test_a_title_is_proof_also_next_to_a_session_whose_name_ends_like_it(self):
+        for one_tab in (False, True):
+            said, moved = self.went(SeenWindows(out=[self.B, True]), other="my - work", one_tab=one_tab)
+            self.assertEqual((said, [m[0] for m in moved]), ("focused /dev/ttys058", self.RAISED))
+
+    def test_nor_is_the_only_tab_of_the_session_with_the_longer_name(self):
+        # "x - my - terminal" may be the tab "x - my" of "terminal"
+        testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
+        testkit.patch(self, terms.REX, "quick_session", "none")
+        for other, raised in (("terminal", False), ("else", True)):
+            seen = SeenWindows(out=["x - my - terminal", True])
+            calls = self.rex(windows=3, seen=seen, other=other, titles={"block:q": ""}, quick="my - terminal")
+            terms.focus(terms.REX, "ttys059", 5.0)
+            self.assertEqual("raise" in [c[0] for c in calls], raised, other)
 
     def test_an_app_that_names_no_pane_is_not_matched(self):
         # a shell names nothing: " - work" is no name to look for
@@ -1172,7 +1186,7 @@ class TestAJumpToARexPane(unittest.TestCase):
 
     def rex(self, clients=None, fail=None, lands="block:b", pids=None, ps=None, binary=True,
             opens=0, nowhere=(), clock=None, others=(), windows=1, seen=None, titles=None, other=None,
-            one_tab=False):
+            one_tab=False, quick="quick-terminal"):
         """A Rex with sessions s1 (panes a, b in windows w1, w2) and the quick
         terminal's; `fail` maps a method - or (method, id) for one session or pane -
         to (exit code, stdout, stderr) or an exception."""
@@ -1184,7 +1198,7 @@ class TestAJumpToARexPane(unittest.TestCase):
         def answer(method, args):
             if method == "session.list":
                 return {"sessions": [{"session_id": "session:s1", "label": "work"},
-                                     {"session_id": "session:q", "label": "quick-terminal"}]
+                                     {"session_id": "session:q", "label": quick}]
                         + ([{"session_id": "session:s2", "label": other}] if other else [])}
             if method == "session.list_blocks":
                 return {"blocks": [dict({"block_id": b, "creator_name": "com.example.web" if "web" in b

@@ -1092,8 +1092,7 @@ class Rex(App):
         does not say its name proves nothing, and stops no jump.
 
         A shell or top gives its pane no title, and Rex writes a name of its own
-        there: such a tab is found as the only one of its session, or as the
-        only one without a title, in the window no other tab's title is on."""
+        there: such a tab is found only as the one tab of its session."""
         end = min(end, time.monotonic() + REX_PANE_WAIT)        # for all of them together
 
         def title(block, of=session["session_id"]):
@@ -1110,25 +1109,26 @@ class Rex(App):
         try:
             its, ending = title(block_id), f" - {session.get('label')}"
             shown = [(w, name[:-len(ending)]) for w, name in windows.titles()
-                     if name.endswith(ending) and name != ending and windows.shows_a_terminal(w)]
+                     if name.endswith(ending) and windows.shows_a_terminal(w)]
             if not shown:
                 return None
             sessions = self._call(end, "session.list").get("sessions") or []
-            if any(str(s.get("label")).endswith(ending) for s in sessions):
-                return False            # "x - my - work": a tab of "work", or of "my - work"
-            others = [(w["focused_block_id"], s["session_id"]) for s in sessions
+            others = [(w.get("focused_block_id"), s["session_id"]) for s in sessions
                       if s.get("label") == session.get("label")
                       for w in self._call(end, "session.view", {"session_id": s["session_id"]}).get("windows") or []
-                      if w.get("window_id") != tab and w.get("focused_block_id")]
-            if its and others:
-                shown = [(w, name) for w, name in shown if name == its]
-            if others and shown:
+                      if w.get("window_id") != tab]
+            named = [w for w, name in shown if its and name == its]
+            if named:
                 with concurrent.futures.ThreadPoolExecutor(8) as pool:
-                    taken = {words(name) for name in pool.map(lambda other: title(*other), others)}
-                if words(its) in taken:
-                    return False
-                shown = [(w, name) for w, name in shown if words(name) not in taken]
-            return shown[0][0] if len(shown) == 1 else False if shown else None
+                    taken = pool.map(lambda other: words(title(*other)), [o for o in others if o[0]])
+                    return False if len(named) > 1 or words(its) in taken else named[0]
+            if others:
+                return None if its else False
+            # "x - my - work": a tab of "work", or of "my - work"
+            if any(ending.endswith(f" - {s.get('label')}") != (s.get("label") == session.get("label"))
+                   or str(s.get("label")).endswith(ending) for s in sessions):
+                return False
+            return shown[0][0] if len(shown) == 1 else False
         except (_RexSaid, subprocess.TimeoutExpired):
             return False
 

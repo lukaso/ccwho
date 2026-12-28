@@ -139,9 +139,9 @@ to wait. After that, `ccwho restore --open` opens the ones Rex did not bring bac
 - **With several Rex windows, the right one comes to the front only with Accessibility.**
   Rex raises none of its windows for another program. ccwho does it through macOS, if you
   turn on the app ccwho runs in under System Settings > Privacy & Security >
-  Accessibility: Rex Server for a list in Rex, iTerm for one in iTerm2, ccwho-jump for links. A window on
-  another desktop is found too, and macOS goes to that desktop.
+  Accessibility: Rex Server for a list in Rex, iTerm for one in iTerm2, ccwho-jump for links.
   That lets every program run in that app control your Mac, so ccwho never asks for it.
+  A window on another desktop is found too, and macOS goes to that desktop.
   Without it, Rex shows the session in the window you used last, and ccwho says to look
   in Rex's main window - and, for a tab pulled out of it, to click Go to Window there.
   One Rex window with tabs needs none of this.

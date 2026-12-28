@@ -856,16 +856,18 @@ class TestAnAppsWindowsAreCounted(unittest.TestCase):
 class SeenWindows:
     """An app's windows as Accessibility gives them: name -> [title, has a terminal].
     Those in `away` are on another desktop: it lists them not, and to look for
-    them takes `slow` seconds."""
+    them takes `slow` seconds. macOS goes there `goes` seconds after a raise."""
 
-    def __init__(self, on_select=None, stays=False, away=None, slow=0, **windows):
+    def __init__(self, on_select=None, stays=False, away=None, slow=0, goes=0.0, **windows):
+        self.goes, self.raised = goes, None
         self.windows, self.on_select, self.stays = windows, on_select, stays
         self.away, self.slow, self.looked = away or {}, slow, 0
         self.calls, self.front = [], None
 
-    def elsewhere(self):
+    def elsewhere(self, end, aside):
+        assert aside == "quick-terminal", aside
         self.looked += 1
-        time.sleep(self.slow)
+        time.sleep(max(0, min(self.slow, end - 0.5 - time.monotonic())))
         return [(name, title) for name, (title, _t) in self.away.items()]
 
     def titles(self):
@@ -880,9 +882,13 @@ class SeenWindows:
     def bring_up(self, name):
         self.calls.append(("raise", name))
         self.front = None if self.stays else name
+        self.raised = time.monotonic()
+
+    def here(self, name):
+        return name in self.windows or bool(self.raised) and time.monotonic() >= self.raised + self.goes
 
     def in_front(self, name):
-        return self.front == name
+        return self.front == name and self.here(name)
 
 
 def ps_says(argv, code, table):
@@ -985,8 +991,74 @@ class TestARexWindowIsRaised(unittest.TestCase):
             said, moved = self.went(SeenWindows(away={"far": [self.B, True]}, slow=0.4, **here))
             self.assertEqual((said, moved[1]), ("focused /dev/ttys058", ("raise", "far")))
 
-    def numbered(self, texts, listed=(), end=5.0, cost=0, **ax):
-        """An app whose windows have numbers: number -> (subrole, title)."""
+    def test_it_says_so_when_macos_does_not_go_to_that_desktop(self):
+        testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.3)
+        said, moved = self.went(SeenWindows(away={"far": [self.B, True]}, goes=60))
+        self.assertEqual(said, "asked Rex for /dev/ttys058 - not in front? Its window is on another desktop")
+        self.assertTrue(said.startswith(terms.WENT[1]))
+        # and the window used last keeps what it shows
+        self.assertEqual([m[0] for m in moved], self.RAISED)
+
+    def test_it_waits_while_macos_goes_to_that_desktop(self):               # control: 1.8 s, measured
+        said, _moved = self.went(SeenWindows(away={"far": [self.B, True]}, goes=1.8))
+        self.assertEqual(said, "focused /dev/ttys058")
+
+    def slow_rex(self, seconds, hangs=()):
+        real = terms.REX._call
+
+        def call(end, method, args=None):
+            for_ever = method == "block.method" and args["method"] == "title" and args["block_id"] in hangs
+            time.sleep(max(0, min(60 if for_ever else seconds, end - time.monotonic())))
+            if for_ever or time.monotonic() >= end:
+                raise subprocess.TimeoutExpired("rex", 1)
+            return real(end, method, args)
+        testkit.patch(self, terms.REX, "_call", call)
+
+    def test_on_a_slow_mac_the_look_leaves_time_for_all_that_follows(self):
+        self.slow_rex(0.14)
+        said, moved = self.went(SeenWindows(on_select=("main", [self.B, True]), slow=1.5,
+                                            main=["x - other", True]))
+        self.assertEqual([m[0] for m in moved], ["client.perform", "session.focus_block", "raise", "open"])
+        self.assertEqual(said, "focused /dev/ttys058")
+
+    def test_a_tab_that_hangs_leaves_time_too(self):
+        self.slow_rex(0.05, hangs=["block:a"])
+        said, moved = self.went(SeenWindows(away={"far": [self.B, True]}, slow=1.5))
+        self.assertEqual([m[0] for m in moved], ["client.perform", "session.focus_block", "open"])
+        self.assertTrue(said.startswith(terms.WENT[1]), said)
+
+    def test_a_look_that_gets_no_answer_does_not_end_the_jump(self):
+        self.rex(windows=3)
+        real, views = terms.REX._call, []
+
+        def call(end, method, args=None):
+            if method == "session.view" and not views:
+                views.append(end - time.monotonic())
+                raise subprocess.TimeoutExpired("rex", 1)
+            return real(end, method, args)
+        testkit.patch(self, terms.REX, "_call", call)
+        seen = SeenWindows(on_select=("main", [self.B, True]), main=["x - other", True])
+        testkit.patch(self, engine.terms, "app_windows", lambda pid, end: contextlib.nullcontext(seen))
+        seen.calls = [("client.perform",)]                      # shown as soon as it is asked for
+        self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0), "focused /dev/ttys058")
+        self.assertLess(views[0], 3.1)                          # it had not the whole jump
+
+    def test_a_late_look_leaves_time_to_go_to_that_desktop(self):
+        said, _moved = self.went_in(3.5, SeenWindows(away={"far": [self.B, True]}, slow=9, goes=1.5))
+        self.assertEqual(said, "focused /dev/ttys058")
+
+    def test_the_one_in_front_is_one_on_this_desktop(self):
+        for listed, front in (([], False), ([52], False), ([45, 52], True)):
+            windows, _ = self.numbered({}, listed=listed)
+            testkit.patch(self, terms._AppWindows, "_get", lambda _self, _e, name: 45)
+            self.assertEqual(windows.in_front(45), front, listed)
+
+    def numbered(self, texts, listed=(), end=5.0, cost=0, count=None, **ax):
+        """An app whose windows have numbers: number -> (subrole, title), and
+        `count` of them by the window server's word, with Rex's others."""
+        others = [(510, 0, 330, 200), (510, 0, 3200, 30), (510, 3, 1600, 885), (77, 0, 900, 900)]
+        testkit.patch(self, engine.terms, "_all_windows",
+                      lambda: None if count is None else [(510, 0, 1200, 800)] * count + others)
         asked = []
 
         def text(_self, element, name):
@@ -1002,30 +1074,44 @@ class TestARexWindowIsRaised(unittest.TestCase):
                         **{k: v for k, v in token.items() if v})
         return terms._AppWindows(api, cf, 510, time.monotonic() + end), asked
 
+    def away(self, windows, end=5.0):
+        return windows.elsewhere(time.monotonic() + end, "quick-terminal")
+
+    def test_the_look_ends_with_the_last_window_there_is(self):
+        # not at a number: they grow as long as Rex runs, 408 after 19 hours
+        texts = {45: ("AXStandardWindow", "a - work"), 2600: ("AXStandardWindow", "b - work"),
+                 9: ("AXStandardWindow", "ccwho - quick-terminal"), 2700: ("AXStandardWindow", "c - work")}
+        windows, asked = self.numbered(texts, count=2)
+        self.assertEqual(self.away(windows), [(45, "a - work"), (2600, "b - work")])
+        self.assertNotIn(2601, asked)
+        for count in (3, None):                                             # control
+            windows, asked = self.numbered(texts, count=count)
+            self.assertEqual([w for w, _ in self.away(windows)], [45, 2600, 2700])
+
     def test_windows_macos_does_not_list_are_found_by_number(self):
         texts = {45: ("AXStandardWindow", "far - work"), 52: ("AXStandardWindow", "here - work"),
                  60: ("AXDialog", "Settings"), 408: ("AXStandardWindow", "late - work")}
         windows, asked = self.numbered(texts, listed=[52])
-        self.assertEqual(windows.elsewhere(), [(45, "far - work"), (408, "late - work")])
+        self.assertEqual(self.away(windows), [(45, "far - work"), (408, "late - work")])
         # looked for once in a jump, and the titles read each time
         count, texts[45] = len(asked), ("AXStandardWindow", "new - work")
-        self.assertEqual(windows.elsewhere(), [(45, "new - work"), (408, "late - work")])
+        self.assertEqual(self.away(windows), [(45, "new - work"), (408, "late - work")])
         self.assertLess(len(asked) - count, 5)
 
     def test_the_look_elsewhere_ends_in_time_and_leaves_some(self):
         testkit.patch(self, engine.terms, "REX_AWAY_WAIT", 0.2)
-        for end, most in ((60.0, 0.4), (2.1, 0.3), (1.0, 0.1)):
+        for end, most in ((60.0, 0.4), (0.6, 0.2), (0.4, 0.1)):
             windows, asked = self.numbered({1: ("AXStandardWindow", "x - work")}, end=end, cost=0.01)
             began = time.monotonic()
-            windows.elsewhere()
+            self.away(windows, end)
             self.assertLess(time.monotonic() - began, most)
 
     def test_a_macos_that_finds_none_by_number_is_as_before(self):
         windows, _ = self.numbered({45: ("AXStandardWindow", "x")}, _AXUIElementCreateWithRemoteToken=None)
-        self.assertEqual(windows.elsewhere(), [])
+        self.assertEqual(self.away(windows), [])
         windows, _ = self.numbered({45: ("AXStandardWindow", "x")},
                                    _AXUIElementCreateWithRemoteToken=lambda data: None)
-        self.assertEqual(windows.elsewhere(), [])
+        self.assertEqual(self.away(windows), [])
 
     def test_one_that_did_not_come_up_is_not_focused(self):
         testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)

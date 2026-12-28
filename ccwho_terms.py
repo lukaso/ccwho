@@ -18,6 +18,7 @@ import contextlib
 import ctypes
 import fcntl
 import functools
+import itertools
 import json
 import os
 import re
@@ -676,26 +677,36 @@ class _AppWindows:
     def titles(self):
         return [(w, self._text(w, "AXTitle")) for w in self._list(self.app, "AXWindows")]
 
-    def elsewhere(self):
-        """titles() of the windows on other desktops, which AXWindows leaves out
-        (macOS 27.2). They are looked for once: it takes time."""
+    def here(self, window):
+        """Is it on this desktop? AXWindows leaves out the others (macOS 27.2)."""
+        return any(self.cf.CFEqual(window, w) for w in self._list(self.app, "AXWindows"))
+
+    def elsewhere(self, end, aside):
+        """titles() of the windows on other desktops. They are looked for once:
+        it takes time. A window named after the session `aside` is left out."""
         if self.away is None:
-            self.away = self._by_number()
+            self.away = self._by_number(end, f" - {aside}")
         listed = self._list(self.app, "AXWindows")
         return [(w, self._text(w, "AXTitle")) for w in self.away
                 if not any(self.cf.CFEqual(w, other) for other in listed)]
 
-    def _by_number(self):
+    def _by_number(self, end, aside):
         """The app's windows, each asked for by its number, as macOS has no list
-        of them. The call is not a public one: without it there are none."""
+        of them - until there are as many as the window server counts. The call
+        is not a public one: without it there are none."""
         make = getattr(self.ax, "_AXUIElementCreateWithRemoteToken", None)
-        until, found = min(self.end - 1.5, time.monotonic() + REX_AWAY_WAIT), []
-        for number in range(AWAY_NUMBERS if make else 0):
-            if time.monotonic() >= until:
-                break
-            token = struct.pack("<iiIQ", self.pid, 0, 0x636f636f, number)       # "coco"
+        until, found = min(end - 0.5, time.monotonic() + REX_AWAY_WAIT), []
+        there = _all_windows()
+        # Rex has a hidden one of 330 x 200 too
+        count = None if there is None else sum(
+            1 for pid, layer, width, height in there
+            if pid == self.pid and layer == 0 and min(width, height) > 2 * WINDOW_SIZE)
+        numbers = itertools.count()
+        while make and len(found) != count and time.monotonic() < until:
+            token = struct.pack("<iiIQ", self.pid, 0, 0x636f636f, next(numbers))        # "coco"
             element = self._hold(make(self._hold(self.cf.CFDataCreate(None, token, len(token)))))
-            if element and self._text(element, "AXSubrole") == "AXStandardWindow":
+            if (element and self._text(element, "AXSubrole") == "AXStandardWindow"
+                    and not self._text(element, "AXTitle").endswith(aside)):
                 found.append(element)
         return found
 
@@ -718,9 +729,10 @@ class _AppWindows:
         self.ax.AXUIElementSetAttributeValue(window, self._name("AXMain"), self._constant("kCFBooleanTrue"))
 
     def in_front(self, window):
-        """Is it the one the app has in front of its others?"""
+        """Is it the one the app has in front of its others, and on this
+        desktop? A window becomes the main one where it is."""
         main = self._get(self.app, "AXMainWindow")
-        return bool(main) and self.cf.CFEqual(main, window)
+        return bool(main) and self.cf.CFEqual(main, window) and self.here(window)
 
 
 @contextlib.contextmanager
@@ -782,10 +794,12 @@ REX_PANE_WAIT = 1.5             # one pane that never answers does not use up a 
 # its New Tab says yes before the tab is there, and `open` before Rex is in
 # front (0.3 s each, measured)
 REX_TAB_WAIT = 3.0
-# to find its windows on other desktops: 0.4 s, on a busy Mac 2.4 (2026-12-28).
-# The newest of Rex's, after 19 hours, had the number 408
+# to look for its windows on other desktops: 1,500 numbers in 0.4 s, on a busy
+# Mac in 2.4 (2026-12-28). After 19 hours the newest had the number 408
 REX_AWAY_WAIT = 1.5
-AWAY_NUMBERS = 2000
+# what comes after a window is looked for: Rex is asked to show the session,
+# the pane, and macOS to bring the app
+REX_AFTER_A_LOOK = 2.0
 _FRONT_PID = re.compile(r'\bpid"?\s*=\s*(\d+)')
 # Rex resumes what its panes ran: 4 s after its server's start, measured on an
 # idle Mac; a Mac that has just started is slower
@@ -1152,7 +1166,7 @@ class Rex(App):
             its, ending = title(block_id), f" - {session.get('label')}"
             shown = of_session(windows.titles())
             if not shown:
-                shown = of_session(windows.elsewhere())
+                shown = of_session(windows.elsewhere(whole, self.quick_session))
                 end = min(whole, time.monotonic() + REX_PANE_WAIT)
             if not shown:
                 return None
@@ -1163,7 +1177,7 @@ class Rex(App):
                       if w.get("window_id") != tab]
             named = [w for w, name in shown if its and name == its]
             if its and others and not named:
-                named = [w for w, name in of_session(windows.elsewhere()) if name == its]
+                named = [w for w, name in of_session(windows.elsewhere(whole, self.quick_session)) if name == its]
                 end = min(whole, time.monotonic() + REX_PANE_WAIT)
             if named:
                 with concurrent.futures.ThreadPoolExecutor(8) as pool:
@@ -1220,8 +1234,12 @@ class Rex(App):
 
         def there(client, apps, session, tab, block_id, windows, end):
             sid = session["session_id"]
-            window = self._shown_in(windows, session, tab, end) if windows is not None else None
+            now, window = time.monotonic(), None
+            if windows is not None:
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    window = self._shown_in(windows, session, tab, max(end - REX_AFTER_A_LOOK, (now + end) / 2))
             asked = not window
+            away = bool(window) and not windows.here(window)
             if asked:
                 # first what can be refused: then nothing has moved
                 self._show(client, sid, tab, end)
@@ -1240,8 +1258,11 @@ class Rex(App):
                 if front != block_id:
                     return f"asked for {device} but landed on another pane"
                 if window:
-                    if self._soon(end - 1.0, lambda: windows.in_front(window) or None):
+                    # to go to another desktop takes 1.8 s, and nothing comes after it
+                    if self._soon(end - (0.2 if away else 1.0), lambda: windows.in_front(window) or None):
                         return f"focused {device}"
+                    if away:
+                        return f"{WENT[1]}{device} - not in front? Its window is on another desktop"
                     if not asked:                       # for its notice, which the hint is about
                         self._show(client, sid, tab, end)
                     return hint

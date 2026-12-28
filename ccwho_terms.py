@@ -21,6 +21,7 @@ import functools
 import json
 import os
 import re
+import stat
 import subprocess
 import time
 
@@ -854,13 +855,16 @@ class Rex(App):
         return said
 
     def _processes(self, end):
-        """The process table, as owners_in() takes it."""
-        done = self._run(["ps", "-Ao", "pid=,ppid=,tty=,uid=,ucomm="], end)
-        table, rows = {}, []
+        """The process table, as owners_in() takes it. The terminal by its
+        number: for the `tty` column ps looks each process's up in /dev - 7 to
+        11 s on a busy Mac (2026-12-28), and a jump, which has 5, never got to
+        ask Rex. /dev is read after ps, as a scan does."""
+        done = self._run(["ps", "-Ao", "pid=,ppid=,tdev=,uid=,ucomm="], end)
+        names, table, rows = tty_names(), {}, []
         for line in done.stdout.splitlines():
             f = line.split(None, 4)
             if len(f) == 5 and f[0].isdigit() and f[3].isdigit():
-                table[int(f[0])] = ("" if f[2] in ("??", "?", "-") else f[2], int(f[3]), f[4].strip())
+                table[int(f[0])] = (names.get(f[2], ""), int(f[3]), f[4].strip())
                 rows.append((f[0], int(f[1]) if f[1].isdigit() else -1, ""))
         if done.returncode or not table:
             raise _RexSaid("could not read the process list (ps)")
@@ -1434,6 +1438,26 @@ def parse_procs(procs_output):
 def short_tty_full(tty):
     """`/dev/ttys022` -> `ttys022`. The form `ps` reports, so the two maps join."""
     return (tty or "").rsplit("/", 1)[-1]
+
+
+def tty_names(dev="/dev"):
+    """A terminal's device number as ps prints it ("16/5") -> its name
+    ("ttys005"). 194 stats, 1 ms."""
+    out = {}
+    try:
+        entries = os.listdir(dev)
+    except OSError:
+        return out
+    for name in entries:
+        if not (name.startswith("tty") or name == "console"):
+            continue
+        try:
+            st = os.stat(os.path.join(dev, name))
+        except OSError:
+            continue
+        if stat.S_ISCHR(st.st_mode):
+            out[f"{os.major(st.st_rdev)}/{os.minor(st.st_rdev)}"] = name
+    return out
 
 
 def app_snapshot():

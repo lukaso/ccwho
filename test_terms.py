@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import fcntl
 import json
 import os
 import re
 import subprocess
 import tempfile
+import termios
 import threading
 import time
 import unittest
@@ -505,7 +507,7 @@ class TestANewTabInRex(unittest.TestCase):
         def run(argv, **kw):
             self.assertIsNotNone(kw.get("timeout"), argv)
             if argv[0] == "ps":
-                return subprocess.CompletedProcess(argv, 0, TestAJumpToARexPane.PS.format(me=os.getuid()), "")
+                return ps_says(argv, 0, TestAJumpToARexPane.PS)
             if argv[0] == "open":
                 world["calls"].append(("open", argv[1:]))
                 world["opened"] = not opens
@@ -529,6 +531,7 @@ class TestANewTabInRex(unittest.TestCase):
             return subprocess.CompletedProcess(argv, 0, json.dumps(answer(method, args)), "")
         testkit.patch(self, subprocess, "run", run)
         testkit.patch(self, engine.terms, "REX_CLI", "/fake/rex")
+        testkit.patch(self, engine.terms, "tty_names", lambda: {f"16/{n}": f"ttys{n:03d}" for n in range(100)})
         testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.3)
         state = tempfile.TemporaryDirectory()
         self.addCleanup(state.cleanup)
@@ -871,6 +874,19 @@ class SeenWindows:
 
     def in_front(self, name):
         return self.front == name
+
+
+def ps_says(argv, code, table):
+    """What ps prints of a table written with terminal names. Asked for the
+    `tty` column it is too late: ps looks each process's terminal up in /dev,
+    7 to 11 s on a busy Mac with 1,500 processes (measured 2026-12-28), and a
+    jump has 5. `tdev`, the number of the same terminal, took 0.4 s."""
+    columns = argv[argv.index("-Ao") + 1]
+    if re.search(r"\btty\b", columns):
+        raise subprocess.TimeoutExpired(argv, 5)
+    assert columns == "pid=,ppid=,tdev=,uid=,ucomm=", columns
+    return subprocess.CompletedProcess(argv, code, re.sub(
+        r"\bttys0*(\d+)\b", r"16/\1", table.format(me=os.getuid())), "")
 
 
 class TestARexWindowIsRaised(unittest.TestCase):
@@ -1232,8 +1248,7 @@ class TestAJumpToARexPane(unittest.TestCase):
             if clock is not None:
                 clock(kw["timeout"])
             if argv[0] == "ps":
-                rc, out = ps or (0, self.PS)
-                return subprocess.CompletedProcess(argv, rc, out.format(me=os.getuid()), "")
+                return ps_says(argv, *(ps or (0, self.PS)))
             if argv[0] == "open":
                 calls.append(("open", argv[1:], kw))
                 return subprocess.CompletedProcess(argv, opens, "", "/Users/me/secret")
@@ -1252,6 +1267,7 @@ class TestAJumpToARexPane(unittest.TestCase):
             return subprocess.CompletedProcess(argv, 0, json.dumps(answer(method, args)), "")
         testkit.patch(self, subprocess, "run", run)
         testkit.patch(self, engine.terms, "REX_CLI", "/fake/rex")
+        testkit.patch(self, engine.terms, "tty_names", lambda: {f"16/{n}": f"ttys{n:03d}" for n in range(100)})
         self.counted = []
         testkit.patch(self, engine.terms, "windows_of", lambda pids: self.counted.append(set(pids)) or windows)
         if seen is not None:
@@ -1275,6 +1291,22 @@ class TestAJumpToARexPane(unittest.TestCase):
                           {"session_id": "session:s1", "window_id": "window:w2"}))
         self.assertEqual(focus, {"session_id": "session:s1", "block_id": "block:b"})
         self.assertEqual(opened, ["-b", "com.superlogical.rex"])
+
+    def test_the_process_table_names_a_real_terminal(self):
+        # the real ps and /dev, no fake: the names a session's row has
+        main, side = os.openpty()
+        self.addCleanup(os.close, main)
+        name = os.ttyname(side)
+        child = subprocess.Popen(["sleep", "30"], stdin=side, stdout=side, stderr=side, close_fds=True,
+                                 start_new_session=True,
+                                 preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        os.close(side)
+        table, rows = terms.REX._processes(time.monotonic() + 60)
+        self.assertEqual(table[child.pid], (os.path.basename(name), os.getuid(), "sleep"))
+        self.assertIn((str(child.pid), os.getpid(), ""), rows)
+        self.assertEqual(table[1][0], "")                       # launchd has no terminal
 
     def test_with_several_windows_it_does_not_say_focused(self):
         # a tab pulled out into a window of its own: Rex takes the request, and

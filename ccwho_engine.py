@@ -2372,24 +2372,7 @@ def idle_ttys(ps_output):
     return seen - busy
 
 
-def tty_names(dev="/dev"):
-    """A terminal's device number as ps prints it ("16/5") -> its name
-    ("ttys005"). 194 stats, 1 ms."""
-    out = {}
-    try:
-        entries = os.listdir(dev)
-    except OSError:
-        return out
-    for name in entries:
-        if not (name.startswith("tty") or name == "console"):
-            continue
-        try:
-            st = os.stat(os.path.join(dev, name))
-        except OSError:
-            continue
-        if stat.S_ISCHR(st.st_mode):
-            out[f"{os.major(st.st_rdev)}/{os.minor(st.st_rdev)}"] = name
-    return out
+tty_names = terms.tty_names
 
 
 def _ps_named(columns, names=None):

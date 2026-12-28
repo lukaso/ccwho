@@ -22,6 +22,7 @@ import json
 import os
 import re
 import stat
+import struct
 import subprocess
 import time
 
@@ -634,7 +635,7 @@ class _AppWindows:
     at most. What macOS hands over is held until close()."""
 
     def __init__(self, ax, cf, pid, end):
-        self.ax, self.cf, self.end, self.held = ax, cf, end, []
+        self.ax, self.cf, self.pid, self.end, self.held, self.away = ax, cf, pid, end, [], None
         self.app = self._hold(ax.AXUIElementCreateApplication(pid))
 
     def _hold(self, ref):
@@ -674,6 +675,29 @@ class _AppWindows:
 
     def titles(self):
         return [(w, self._text(w, "AXTitle")) for w in self._list(self.app, "AXWindows")]
+
+    def elsewhere(self):
+        """titles() of the windows on other desktops, which AXWindows leaves out
+        (macOS 27.2). They are looked for once: it takes time."""
+        if self.away is None:
+            self.away = self._by_number()
+        listed = self._list(self.app, "AXWindows")
+        return [(w, self._text(w, "AXTitle")) for w in self.away
+                if not any(self.cf.CFEqual(w, other) for other in listed)]
+
+    def _by_number(self):
+        """The app's windows, each asked for by its number, as macOS has no list
+        of them. The call is not a public one: without it there are none."""
+        make = getattr(self.ax, "_AXUIElementCreateWithRemoteToken", None)
+        until, found = min(self.end - 1.5, time.monotonic() + REX_AWAY_WAIT), []
+        for number in range(AWAY_NUMBERS if make else 0):
+            if time.monotonic() >= until:
+                break
+            token = struct.pack("<iiIQ", self.pid, 0, 0x636f636f, number)       # "coco"
+            element = self._hold(make(self._hold(self.cf.CFDataCreate(None, token, len(token)))))
+            if element and self._text(element, "AXSubrole") == "AXStandardWindow":
+                found.append(element)
+        return found
 
     def shows_a_terminal(self, window):
         look = [window]
@@ -722,9 +746,13 @@ def app_windows(pid, end):
                 (cf.CFArrayGetCount, whole, [ref]),
                 (cf.CFArrayGetValueAtIndex, ref, [ref, whole]),
                 (cf.CFEqual, ctypes.c_bool, [ref, ref]),
+                (cf.CFDataCreate, ref, [ref, ctypes.c_char_p, whole]),
                 (cf.CFRelease, None, [ref])):
             fn.restype, fn.argtypes = gives, takes
         allowed = ax.AXIsProcessTrusted()
+        by_number = getattr(ax, "_AXUIElementCreateWithRemoteToken", None)
+        if by_number:
+            by_number.restype, by_number.argtypes = ref, [ref]
     except (OSError, AttributeError):
         allowed = False
     if not allowed:
@@ -754,6 +782,10 @@ REX_PANE_WAIT = 1.5             # one pane that never answers does not use up a 
 # its New Tab says yes before the tab is there, and `open` before Rex is in
 # front (0.3 s each, measured)
 REX_TAB_WAIT = 3.0
+# to find its windows on other desktops: 0.4 s, on a busy Mac 2.4 (2026-12-28).
+# The newest of Rex's, after 19 hours, had the number 408
+REX_AWAY_WAIT = 1.5
+AWAY_NUMBERS = 2000
 _FRONT_PID = re.compile(r'\bpid"?\s*=\s*(\d+)')
 # Rex resumes what its panes ran: 4 s after its server's start, measured on an
 # idle Mac; a Mac that has just started is slower
@@ -1096,8 +1128,10 @@ class Rex(App):
         does not say its name proves nothing, and stops no jump.
 
         A shell or top gives its pane no title, and Rex writes a name of its own
-        there: such a tab is found only as the one tab of its session."""
-        end = min(end, time.monotonic() + REX_PANE_WAIT)        # for all of them together
+        there: such a tab is found only as the one tab of its session.
+
+        One on another desktop is looked for when none here is it."""
+        whole, end = end, min(end, time.monotonic() + REX_PANE_WAIT)    # for all of them together
 
         def title(block, of=session["session_id"]):
             try:
@@ -1110,10 +1144,16 @@ class Rex(App):
 
         def words(its):                 # without the mark Claude Code moves as it works
             return re.sub(r"^\W+", "", its) or its
+
+        def of_session(there):
+            return [(w, name[:-len(ending)]) for w, name in there
+                    if name.endswith(ending) and windows.shows_a_terminal(w)]
         try:
             its, ending = title(block_id), f" - {session.get('label')}"
-            shown = [(w, name[:-len(ending)]) for w, name in windows.titles()
-                     if name.endswith(ending) and windows.shows_a_terminal(w)]
+            shown = of_session(windows.titles())
+            if not shown:
+                shown = of_session(windows.elsewhere())
+                end = min(whole, time.monotonic() + REX_PANE_WAIT)
             if not shown:
                 return None
             sessions = self._call(end, "session.list").get("sessions") or []
@@ -1122,6 +1162,9 @@ class Rex(App):
                       for w in self._call(end, "session.view", {"session_id": s["session_id"]}).get("windows") or []
                       if w.get("window_id") != tab]
             named = [w for w, name in shown if its and name == its]
+            if its and others and not named:
+                named = [w for w, name in of_session(windows.elsewhere()) if name == its]
+                end = min(whole, time.monotonic() + REX_PANE_WAIT)
             if named:
                 with concurrent.futures.ThreadPoolExecutor(8) as pool:
                     taken = pool.map(lambda other: words(title(*other)), [o for o in others if o[0]])

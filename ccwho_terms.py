@@ -1089,7 +1089,11 @@ class Rex(App):
         Rex names a window after that pane and the session. One that only says
         that the tab is open in another window has the same name, and no
         terminal. Two tabs can have one name too: two new sessions. A pane that
-        does not say its name proves nothing, and stops no jump."""
+        does not say its name proves nothing, and stops no jump.
+
+        A shell or top gives its pane no title, and Rex writes a name of its own
+        there: such a tab is found as the only one of its session, or as the
+        only one without a title, in the window no other tab's title is on."""
         end = min(end, time.monotonic() + REX_PANE_WAIT)        # for all of them together
 
         def title(block, of=session["session_id"]):
@@ -1104,19 +1108,27 @@ class Rex(App):
         def words(its):                 # without the mark Claude Code moves as it works
             return re.sub(r"^\W+", "", its) or its
         try:
-            its = title(block_id)
-            name = f"{its} - {session.get('label')}"
-            found = [w for w, said in windows.titles() if its and said == name and windows.shows_a_terminal(w)]
-            if len(found) != 1:
-                return False if found else None
-            same = [s["session_id"] for s in self._call(end, "session.list").get("sessions") or []
-                    if s.get("label") == session.get("label")]
-            others = [(w["focused_block_id"], sid) for sid in same
-                      for w in self._call(end, "session.view", {"session_id": sid}).get("windows") or []
+            its, ending = title(block_id), f" - {session.get('label')}"
+            shown = [(w, name[:-len(ending)]) for w, name in windows.titles()
+                     if name.endswith(ending) and name != ending and windows.shows_a_terminal(w)]
+            if not shown:
+                return None
+            sessions = self._call(end, "session.list").get("sessions") or []
+            if any(str(s.get("label")).endswith(ending) for s in sessions):
+                return False            # "x - my - work": a tab of "work", or of "my - work"
+            others = [(w["focused_block_id"], s["session_id"]) for s in sessions
+                      if s.get("label") == session.get("label")
+                      for w in self._call(end, "session.view", {"session_id": s["session_id"]}).get("windows") or []
                       if w.get("window_id") != tab and w.get("focused_block_id")]
-            with concurrent.futures.ThreadPoolExecutor(8) as pool:
-                titles = pool.map(lambda other: title(*other), others)
-                return False if words(its) in map(words, titles) else found[0]
+            if its and others:
+                shown = [(w, name) for w, name in shown if name == its]
+            if others and shown:
+                with concurrent.futures.ThreadPoolExecutor(8) as pool:
+                    taken = {words(name) for name in pool.map(lambda other: title(*other), others)}
+                if words(its) in taken:
+                    return False
+                shown = [(w, name) for w, name in shown if words(name) not in taken]
+            return shown[0][0] if len(shown) == 1 else False if shown else None
         except (_RexSaid, subprocess.TimeoutExpired):
             return False
 

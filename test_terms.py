@@ -942,6 +942,14 @@ class TestARexWindowIsRaised(unittest.TestCase):
                 self.assertTrue(said.startswith(terms.WENT[1]), said)
                 self.assertEqual([m[0] for m in moved], ["client.perform", "session.focus_block", "open"])
 
+    def test_two_tabs_of_one_name_are_not_looked_for_again(self):
+        # nothing changes by waiting: the answer came 3 s later
+        calls = self.rex(windows=3, seen=SeenWindows(main=["Claude Code - work", True]),
+                         titles={"block:a": "Claude Code", "block:b": "Claude Code"})
+        self.assertTrue(terms.focus(terms.REX, "ttys058", 5.0).startswith(terms.WENT[1]))
+        self.assertEqual([c[1]["block_id"] for c in calls if c[0] == "block.method" and c[1]["method"] == "title"],
+                         ["block:b", "block:a"])
+
     def test_two_tabs_that_differ_in_the_mark_alone_have_one_name(self):
         # the mark moves between the two reads: a window can carry the other's
         testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
@@ -1067,6 +1075,50 @@ class TestARexWindowIsRaised(unittest.TestCase):
         self.assertIn("Remote Control", said)
         self.assertEqual([m[0] for m in moved], ["client.perform"])
 
+    RAISED = ["session.focus_block", "raise", "open"]
+
+    def test_the_only_tab_of_a_session_is_its_window_whatever_the_name(self):
+        # a shell or top names no pane, and Rex writes a name of its own there:
+        # the session took the place of the one in the window you used last
+        for title in ("", "pane b", "an older name"):
+            with self.subTest(title=title):
+                said, moved = self.went(SeenWindows(main=["x - other", True], out=["Node ~ - work", True]),
+                                        titles={"block:b": title}, one_tab=True)
+                self.assertEqual((said, [m[0] for m in moved]), ("focused /dev/ttys058", self.RAISED))
+                self.assertEqual(moved[1], ("raise", "out"))
+
+    def test_the_only_tab_shown_in_two_windows_proves_none(self):
+        testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
+        said, moved = self.went(SeenWindows(one=["Node ~ - work", True], two=["Node ~ - work", True]),
+                                titles={"block:b": ""}, one_tab=True)
+        self.assertNotIn("raise", [m[0] for m in moved])
+
+    def test_the_only_tab_of_each_of_two_sessions_of_one_name_proves_none(self):
+        testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
+        said, moved = self.went(SeenWindows(out=["Node ~ - work", True]), other="work", one_tab=True,
+                                titles={"block:b": "", "block:twin": ""})
+        self.assertNotIn("raise", [m[0] for m in moved])
+
+    def test_a_session_whose_name_ends_like_it_is_another(self):
+        # "x - my - work" is the tab x of "my - work", or "x - my" of "work"
+        testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
+        said, moved = self.went(SeenWindows(out=["Node ~ - my - work", True]), other="my - work",
+                                titles={"block:b": ""}, one_tab=True)
+        self.assertNotIn("raise", [m[0] for m in moved])
+
+    def test_the_one_tab_without_a_name_is_the_window_no_other_tab_is(self):
+        both = dict(main=["pane a - work", True], out=["Node ~ - work", True])
+        said, moved = self.went(SeenWindows(**both), titles={"block:b": ""})
+        self.assertEqual((said, [m[0] for m in moved]), ("focused /dev/ttys058", self.RAISED))
+        self.assertEqual(moved[1], ("raise", "out"))
+        # the other tab has none either: it may be that one
+        testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
+        said, moved = self.went(SeenWindows(**both), titles={"block:b": "", "block:a": ""})
+        self.assertNotIn("raise", [m[0] for m in moved])
+        # only the other tab is shown
+        said, moved = self.went(SeenWindows(main=["pane a - work", True]), titles={"block:b": ""})
+        self.assertNotIn("raise", [m[0] for m in moved])
+
     def test_an_app_that_names_no_pane_is_not_matched(self):
         # a shell names nothing: " - work" is no name to look for
         testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
@@ -1119,7 +1171,8 @@ class TestAJumpToARexPane(unittest.TestCase):
            "principal": {"transport": "unix", "pid": 510}}
 
     def rex(self, clients=None, fail=None, lands="block:b", pids=None, ps=None, binary=True,
-            opens=0, nowhere=(), clock=None, others=(), windows=1, seen=None, titles=None, other=None):
+            opens=0, nowhere=(), clock=None, others=(), windows=1, seen=None, titles=None, other=None,
+            one_tab=False):
         """A Rex with sessions s1 (panes a, b in windows w1, w2) and the quick
         terminal's; `fail` maps a method - or (method, id) for one session or pane -
         to (exit code, stdout, stderr) or an exception."""
@@ -1156,8 +1209,8 @@ class TestAJumpToARexPane(unittest.TestCase):
                         "windows": [{"window_id": "window:w9", "focused_block_id": "block:twin"}]}
             if method == "session.view":
                 return {"active_window_id": "window:w2",
-                        "windows": [{"window_id": "window:w1", "focused_block_id": "block:a"},
-                                    {"window_id": "window:w2", "focused_block_id": lands}]}
+                        "windows": [{"window_id": "window:w1", "focused_block_id": "block:a"}][one_tab:]
+                        + [{"window_id": "window:w2", "focused_block_id": lands}]}
             return {}
 
         def run(argv, **kw):

@@ -966,6 +966,23 @@ class TestARexWindowIsRaised(unittest.TestCase):
                 self.assertEqual((said, [m[0] for m in moved]), ("focused /dev/ttys058", self.RAISED))
                 self.assertEqual(moved[1], ("raise", "far"))    # it and then Rex: both switch a desktop
 
+    def test_the_list_s_time_is_enough_when_each_call_is_slow(self):
+        # a load of 300: ps and each call of Rex's tool took 0.3 to 0.9 s, and the
+        # jump ended when Rex was asked, before it was brought to the front
+        # (2026-12-29)
+        def jump(each, deadline):
+            now, lock = [100.0], threading.Lock()
+
+            def clock(_timeout):
+                with lock:
+                    now[0] += each
+            testkit.patch(self, engine.terms, "time", mock.Mock(monotonic=lambda: now[0]))
+            self.rex(seen=SeenWindows(out=[self.B, True]), names={503: "block:b"}, clock=clock)
+            return terms.focus(terms.REX, "ttys058", deadline)
+        self.assertEqual(jump(0.6, terms.JUMP_DEADLINE), "focused /dev/ttys058")
+        self.assertIn("not in front?", jump(0.6, 5.0))          # control: the time it had
+        self.assertLessEqual(terms.JUMP_DEADLINE, 10)           # and an app that hangs is still said
+
     def test_the_only_tab_is_found_on_another_desktop_without_a_name(self):
         said, moved = self.went(SeenWindows(away={"far": ["Node ~ - work", True]}), titles={"block:b": ""},
                                 one_tab=True)
@@ -1375,16 +1392,25 @@ class TestAJumpToARexPane(unittest.TestCase):
 
     def rex(self, clients=None, fail=None, lands="block:b", pids=None, ps=None, binary=True,
             opens=0, nowhere=(), clock=None, others=(), windows=1, seen=None, titles=None, other=None,
-            one_tab=False, quick="quick-terminal"):
+            one_tab=False, quick="quick-terminal", names=None):
         """A Rex with sessions s1 (panes a, b in windows w1, w2) and the quick
         terminal's; `fail` maps a method - or (method, id) for one session or pane -
-        to (exit code, stdout, stderr) or an exception."""
+        to (exit code, stdout, stderr) or an exception. `names` maps a process to
+        the pane its environment names."""
         calls, fail = [], fail or {}
         pids = pids or {"block:a": 501, "block:b": 502, "block:q": 504}
         blocks = {"session:s1": [("block:a", "window:w1"), ("block:b", "window:w2")],
                   "session:q": [("block:q", "window:wq")] + [(b, "window:wq") for b in others]}
 
         def answer(method, args):
+            if method == "target.resolve":
+                self.assertEqual(args["kinds"], ["session"])
+                held = {b: sid for sid, its in blocks.items() for b, _w in its}
+                label = {"session:s1": "work", "session:q": quick}
+                return {"results": [
+                    {"query": q, "status": "resolved", "target": {
+                        "kind": "session", "session_id": held[q], "label": label[held[q]]}}
+                    if q in held else {"query": q, "status": "not_found"} for q in args["queries"]]}
             if method == "session.list":
                 return {"sessions": [{"session_id": "session:s1", "label": "work"},
                                      {"session_id": "session:q", "label": quick}]
@@ -1441,6 +1467,14 @@ class TestAJumpToARexPane(unittest.TestCase):
         testkit.patch(self, subprocess, "run", run)
         testkit.patch(self, engine.terms, "REX_CLI", "/fake/rex")
         testkit.patch(self, engine.terms, "tty_names", lambda: {f"16/{n}": f"ttys{n:03d}" for n in range(100)})
+        self.read = []
+
+        def buffer(pid):
+            self.read.append(int(pid))
+            its = (names or {}).get(int(pid))
+            return struct.pack("i", 1) + b"/bin/claude\0\0claude\0HOME=/x\0" + (
+                f"REX_BLOCK={its}\0".encode() if its else b"") + b"\0"
+        testkit.patch(self, engine.terms, "procargs_buffer", buffer)
         self.counted = []
         testkit.patch(self, engine.terms, "windows_of", lambda pids: self.counted.append(set(pids)) or windows)
         if seen is not None:
@@ -1507,6 +1541,86 @@ class TestAJumpToARexPane(unittest.TestCase):
         self.rex(clients=[], pids={"block:a": 501, "block:b": 999, "block:q": 504})
         self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0), "not found: /dev/ttys058")
         self.assertIn("quick terminal", terms.focus(terms.REX, "ttys059", 5.0))
+
+    def named(self, **kw):
+        """A busy Rex of 40 other panes, where claude (503, in the shell 502)
+        has the pane it runs in in its environment."""
+        return self.rex(names={503: "block:b"}, others=[f"block:x{i}" for i in range(40)], **kw)
+
+    def test_the_pane_its_process_names_is_asked_for_alone(self):
+        # 33 calls, 8 at a time, took 3 s on a busy Mac, and the jump ended
+        # before Rex was brought to the front (2026-12-29)
+        calls = self.named()
+        self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0), "focused /dev/ttys058")
+        before = [(m, a) for m, a, _kw in calls][:[m for m, _a, _kw in calls].index("client.list")]
+        self.assertEqual(before, [
+            ("target.resolve", {"kinds": ["session"], "queries": ["block:b"]}),
+            ("session.list_blocks", {"session_id": "session:s1"}),
+            ("block.method", {"session_id": "session:s1", "block_id": "block:b", "method": "process"})])
+
+    def test_a_jump_ends_in_time_on_a_busy_mac(self):
+        for name, start, says in (("named", self.named, "focused /dev/ttys058"),
+                                  ("control: every pane is asked", lambda **kw: self.rex(
+                                      others=[f"block:x{i}" for i in range(40)], **kw), None)):
+            with self.subTest(name):
+                now, lock = [100.0], threading.Lock()
+
+                def clock(_timeout, now=now, lock=lock):
+                    with lock:
+                        now[0] += 0.25
+                testkit.patch(self, engine.terms, "time", mock.Mock(monotonic=lambda now=now: now[0]))
+                calls = start(clock=clock)
+                said = terms.focus(terms.REX, "ttys058", 5.0)
+                if says:
+                    self.assertEqual(said, says)
+                    self.assertEqual([m for m, _a in self.moved(calls)], list(self.MOVES))
+                else:
+                    self.assertFalse(said.startswith("focused"), said)
+
+    def test_the_pane_a_process_names_is_only_where_to_look_first(self):
+        # started from pane a, claude in pane b still names a: b is shown
+        for name in ("block:a", "block:q", "block:gone"):
+            with self.subTest(name):
+                calls = self.rex(names={502: name, 503: name})
+                self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0), "focused /dev/ttys058")
+                self.assertEqual([a["block_id"] for m, a, _kw in calls if m == "session.focus_block"], ["block:b"])
+
+    def test_one_of_two_names_on_its_terminal_is_enough(self):
+        self.rex(names={502: "block:a", 503: "block:b"}, others=["block:x"], fail={("block.method", "block:x"): (1, "", "")})
+        self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0), "focused /dev/ttys058")
+
+    def test_a_first_look_that_fails_leaves_the_whole_search(self):
+        for bad in ((1, "", "no such method"), (3, "", ""), (0, "not json"), (0, "{}"), (0, '{"results": null}'),
+                    (0, '{"results": [{"query": "block:b", "status": "ambiguous", "target": null}]}'),
+                    (0, '{"results": [{"query": "block:b", "target": {"kind": "session", "label": ""}}]}'),
+                    subprocess.TimeoutExpired("rex", 1)):
+            with self.subTest(bad):
+                calls = self.rex(names={503: "block:b"}, fail={"target.resolve": bad})
+                self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0), "focused /dev/ttys058")
+                self.assertIn("target.resolve", [m for m, _a, _kw in calls])
+
+    def test_a_first_look_that_failed_is_not_why_there_is_no_pane(self):
+        self.rex(names={503: "block:b"}, fail={"target.resolve": (1, "", "")},
+                 pids={"block:a": 501, "block:b": 999, "block:q": 504})
+        self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0), "not found: /dev/ttys058")
+
+    def test_a_named_pane_in_the_quick_terminal_is_not_pulled_out(self):
+        calls = self.rex(names={504: "block:q"})
+        self.assertEqual(terms.focus(terms.REX, "ttys059", 5.0), "it is in Rex's quick terminal - open that")
+        self.assertEqual(self.moved(calls), [])
+        self.assertNotIn("session.list", [m for m, _a, _kw in calls])
+
+    def test_a_named_pane_in_no_tab_moves_nothing(self):
+        calls = self.rex(names={503: "block:b"}, nowhere=("block:b",))
+        self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0), "not found: /dev/ttys058")
+        self.assertEqual(self.moved(calls), [])
+
+    def test_only_its_own_terminal_s_processes_are_read(self):
+        # an environment holds secrets: no other process's is touched, nor
+        # root's (502, login), which macOS does not give
+        self.rex(names={503: "block:b"})
+        terms.focus(terms.REX, "ttys058", 5.0)
+        self.assertEqual(self.read, [503])
 
     def test_no_pane_of_that_process_moves_nothing(self):
         calls = self.rex(pids={"block:a": 501, "block:b": 999, "block:q": 504})

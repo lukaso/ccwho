@@ -43,7 +43,7 @@ DIM, RESET = "\033[2m", "\033[0m"
 # they are one at a time by nature, unlike the background asks behind
 # engine.terms.ask - but never without a deadline: an osascript with none waits
 # as long as a stuck app does, which is forever (2026-09-29).
-# 20 s, not the list's 5 (FOCUS_DEADLINE): a command waits where you typed it,
+# 20 s, not the list's 8 (FOCUS_DEADLINE): a command waits where you typed it,
 # while the list must stay responsive and says so on the screen.
 ACTION_DEADLINE = 20.0
 

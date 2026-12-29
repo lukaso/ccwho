@@ -265,6 +265,36 @@ class TestParseItermPane(unittest.TestCase):
             self.assertIsNone(procs.parse_iterm_pane(junk), repr(junk))
 
 
+class TestParseRexBlock(unittest.TestCase):
+    """The Rex pane a process was started in: a place to look first, as an
+    environment is inherited."""
+
+    BLOCK = "block:01234567-89ab-7cde-8f01-23456789abcd"
+
+    def block(self, env, **kw):
+        return procs.parse_rex_block(procargs(kw.pop("argv", ("claude",)), env, **kw))
+
+    def test_it_is_the_id_and_nothing_else_comes_back(self):
+        got = self.block([f"CLAUDE_CODE_OAUTH_TOKEN={TOKEN}", "REX_BLOCK_X=block:1", f"REX_BLOCK={self.BLOCK}"])
+        self.assertEqual(got, self.BLOCK)
+
+    def test_none_named_is_empty(self):                                  # control
+        self.assertEqual(self.block(["HOME=/x"]), "")
+
+    def test_only_an_id_of_rex_s_counts(self):
+        for value in ("", "block:", "window:1", self.BLOCK + "\n", self.BLOCK + " x", "block:\x1b]0;x",
+                      "block:" + "a" * 65, "--help"):
+            with self.subTest(value=value):
+                self.assertEqual(self.block([f"REX_BLOCK={value}", "HOME=/x"]), "")
+
+    def test_the_first_of_two_entries_is_the_one_getenv_sees(self):
+        self.assertEqual(self.block(["REX_BLOCK=block:1", "REX_BLOCK=block:2"]), "block:1")
+
+    def test_an_unreadable_or_hidden_environment_is_none(self):
+        for junk in (TestParseProcargs.HIDDEN_SLEEP, None, b"", b"ab", "text", b"\xff\xff\xff\xff" + b"x\0"):
+            self.assertIsNone(procs.parse_rex_block(junk), repr(junk))
+
+
 class TestConfigDirs(unittest.TestCase):
     def test_running_sessions_add_their_own_config_dirs(self):
         got = procs.config_dirs(["/Users/x/.claude-work", "/Users/x/.claude"],

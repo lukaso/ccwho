@@ -16,6 +16,7 @@ import calendar
 import concurrent.futures
 import contextlib
 import ctypes
+import ctypes.util
 import fcntl
 import functools
 import itertools
@@ -1098,12 +1099,14 @@ class Rex(App):
             self._type(tab, cmd, end)
         return self._within(deadline, go)[1]
 
-    def _pane(self, pid, end):
+    def _pane(self, pid, near, end):
         """(session, its pane) whose first process is `pid`, by Rex's own word -
         or None. A pane's REX_BLOCK is no proof: a process started from it
-        elsewhere inherits it. One session or pane that does not answer hides
-        nothing but itself: what it said is raised only when no pane has the
-        process, as it may be that one - unless it is gone."""
+        elsewhere inherits it. So the panes that the processes on its terminal
+        (`near`) name are only asked first: to ask all 24 took 1.5 to 3 s on a
+        busy Mac, these 0.2 (2026-12-29). One session or pane that does not answer
+        hides nothing but itself: what it said is raised only when no pane has
+        the process, as it may be that one - unless it is gone."""
         trouble = []
 
         def ask(method, args):
@@ -1120,14 +1123,26 @@ class Rex(App):
             said = ask("block.method", {"session_id": pane[0]["session_id"],
                                         "block_id": pane[1]["block_id"], "method": "process"})
             return (said.get("child") or {}).get("pid")
-        sessions = self._call(end, "session.list").get("sessions") or []
-        with concurrent.futures.ThreadPoolExecutor(8) as pool:
-            listed = pool.map(lambda s: ask("session.list_blocks", {"session_id": s["session_id"]}),
-                              sessions)
-            # a pane in no tab (no window_id) cannot be shown; only a terminal has a process
-            panes = [(s, b) for s, said in zip(sessions, listed) for b in said.get("blocks") or []
-                     if b.get("window_id") and b.get("creator_name") == self.terminal_block]
-            found = [pane for pane, child in zip(panes, pool.map(first, panes)) if child == pid]
+
+        def look(sessions, named=None):
+            with concurrent.futures.ThreadPoolExecutor(8) as pool:
+                listed = pool.map(lambda s: ask("session.list_blocks", {"session_id": s["session_id"]}),
+                                  sessions)
+                # a pane in no tab (no window_id) cannot be shown; only a terminal has a process
+                panes = [(s, b) for s, said in zip(sessions, listed) for b in said.get("blocks") or []
+                         if b.get("window_id") and b.get("creator_name") == self.terminal_block
+                         and (named is None or b["block_id"] in named)]
+                return [pane for pane, child in zip(panes, pool.map(first, panes)) if child == pid]
+
+        named = {block for block in map(procs.parse_rex_block, map(procargs_buffer, near)) if block}
+        if named:
+            said = ask("target.resolve", {"kinds": ["session"], "queries": sorted(named)})
+            held = [r.get("target") or {} for r in said.get("results") or []]
+            found = look(list({s["session_id"]: s for s in held if s.get("session_id")}.values()), named)
+            if found:
+                return found[0]
+            trouble.clear()             # it is only a first look: all of them are asked now
+        found = look(self._call(end, "session.list").get("sessions") or [])
         if not found and trouble:
             raise trouble[0]
         return found[0] if found else None
@@ -1221,8 +1236,11 @@ class Rex(App):
 
         def go(end):
             table, rows = self._processes(end)
-            pid = self.owners_in(table, rows).get(short_tty_full(device))
-            pane = self._pane(pid, end) if pid else None
+            tty = short_tty_full(device)
+            pid = self.owners_in(table, rows).get(tty)
+            near = [p for p, (its, uid, _name) in table.items()
+                    if uid == os.getuid() and its and short_tty_full(its) == tty]
+            pane = self._pane(pid, near, end) if pid else None
             if pane is None:
                 return f"not found: {device}"
             session, block = pane
@@ -1451,6 +1469,12 @@ def no_app(tty):
     return f"no terminal app ccwho knows shows {short_tty_full(tty)}"
 
 
+# What a jump from the list may take: an app is another program, and can hang.
+# On a busy Mac (a load of 300) each call of Rex's tool took up to 0.9 s, and 5 s
+# ended between asking Rex and bringing it to the front (2026-12-29)
+JUMP_DEADLINE = 8.0
+
+
 def focus(app, tty, deadline):
     """Bring the tab showing `tty` to the front - something you do: asked
     directly, not through the gate, and never without a deadline (an osascript
@@ -1502,6 +1526,45 @@ def parse_procs(procs_output):
 def short_tty_full(tty):
     """`/dev/ttys022` -> `ttys022`. The form `ps` reports, so the two maps join."""
     return (tty or "").rsplit("/", 1)[-1]
+
+
+_LIBC = []
+
+
+def _sysctl_libc():
+    """libc with sysctl declared, found once: find_library walks the dyld
+    cache, and a scan reads 933 environments (0.1 s, 2026-11-25). A reload
+    finds it again, once."""
+    if not _LIBC:
+        libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+        # declared, not guessed: newlen is a size_t, and an undeclared 0 goes
+        # over as a 32-bit int with whatever sits in the register's upper half
+        libc.sysctl.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_uint,
+                                ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t),
+                                ctypes.c_void_p, ctypes.c_size_t]
+        libc.sysctl.restype = ctypes.c_int
+        _LIBC.append(libc)
+    return _LIBC[0]
+
+
+def procargs_buffer(pid):
+    """The raw KERN_PROCARGS2 answer for a pid, or None. It holds every secret in
+    that environment: only procs.parse_procargs, procs.parse_auth,
+    procs.parse_iterm_pane and procs.parse_rex_block read it."""
+    try:
+        libc = _sysctl_libc()
+        mib = (ctypes.c_int * 3)(1, 49, int(pid))          # CTL_KERN, KERN_PROCARGS2
+        size = ctypes.c_size_t(0)
+        if libc.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0:
+            return None
+        # sized by the kernel's own answer; one too big for ARG_MAX fails with
+        # EINVAL above rather than coming back cut short
+        buf = ctypes.create_string_buffer(size.value)
+        if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
+            return None
+        return buf.raw[:size.value]
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
 
 
 def tty_names(dev="/dev"):

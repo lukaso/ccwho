@@ -2467,46 +2467,7 @@ def read_iterm_pane(pid):
     return procs.parse_iterm_pane(procargs_buffer(pid))
 
 
-_LIBC = []
-
-
-def _sysctl_libc():
-    """libc with sysctl declared, found once: find_library walks the dyld
-    cache, and a scan reads 933 environments (0.1 s, 2026-11-25). A reload
-    finds it again, once."""
-    import ctypes
-    import ctypes.util
-    if not _LIBC:
-        libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
-        # declared, not guessed: newlen is a size_t, and an undeclared 0 goes
-        # over as a 32-bit int with whatever sits in the register's upper half
-        libc.sysctl.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_uint,
-                                ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t),
-                                ctypes.c_void_p, ctypes.c_size_t]
-        libc.sysctl.restype = ctypes.c_int
-        _LIBC.append(libc)
-    return _LIBC[0]
-
-
-def procargs_buffer(pid):
-    """The raw KERN_PROCARGS2 answer for a pid, or None. It holds every secret in
-    that environment: only procs.parse_procargs, procs.parse_auth and
-    procs.parse_iterm_pane read it."""
-    import ctypes
-    try:
-        libc = _sysctl_libc()
-        mib = (ctypes.c_int * 3)(1, 49, int(pid))          # CTL_KERN, KERN_PROCARGS2
-        size = ctypes.c_size_t(0)
-        if libc.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0:
-            return None
-        # sized by the kernel's own answer; one too big for ARG_MAX fails with
-        # EINVAL above rather than coming back cut short
-        buf = ctypes.create_string_buffer(size.value)
-        if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
-            return None
-        return buf.raw[:size.value]
-    except (OSError, ValueError, AttributeError, TypeError):
-        return None
+procargs_buffer = terms.procargs_buffer
 
 
 SESSION_FILE_MAX = 64 * 1024        # a session file is a few hundred bytes

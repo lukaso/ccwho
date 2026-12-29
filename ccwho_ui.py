@@ -122,7 +122,7 @@ PULSE_EVERY = 0.45             # the blink on a row that is being opened
 # a list that tells you late. Measured: the check is 0.5ms, a live fleet of
 # fifteen changed four times a minute, and acting on every change is ~4% of a
 # core.
-FOCUS_DEADLINE = 5.0           # iTerm2 is another program; it can hang
+FOCUS_DEADLINE = engine.terms.JUMP_DEADLINE
 ALERT_DEADLINE = 5.0           # osascript's notification: never without one
 ALERT_RETRY = 60.0             # a warning not sent: again, but not on every scan
 COMPACT_DEADLINE = 5.0         # each of the two asks that type /compact (terms.type_compact)

@@ -144,6 +144,27 @@ def parse_iterm_pane(buf):
     return "" if any(env) else None
 
 
+_BLOCK_KEY = b"REX_BLOCK="
+_REX_BLOCK = re.compile(rb"block:[\w-]{1,64}")
+
+
+def parse_rex_block(buf):
+    """The Rex pane named in a process's environment, from its KERN_PROCARGS2
+    buffer: its id, "" when none is (or not in Rex's shape), None if it is
+    unreadable or hidden. The first entry wins, as getenv sees it; only the id
+    leaves. Inherited, so it is where to look first, never proof. Never raises."""
+    parts = _procargs_strings(buf)
+    if parts is None:
+        return None
+    chunks, argc = parts
+    env = _after_argv(chunks, argc)
+    for chunk in env if any(env) else chunks:
+        if chunk.startswith(_BLOCK_KEY):
+            m = _REX_BLOCK.fullmatch(chunk[len(_BLOCK_KEY):])
+            return m.group(0).decode() if m else ""
+    return "" if any(env) else None
+
+
 # Control characters (C0, DEL, C1): escape sequences that retitle a window or
 # repaint a list. Nothing ccwho prints or saves from these sources may carry one.
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")

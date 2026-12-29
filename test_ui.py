@@ -767,6 +767,13 @@ class TestTheAdapterTalksToIterm(unittest.TestCase):
             ui.subprocess.run = real
         self.assertIn("/dev/ttys022", seen["cmd"])
 
+    def test_a_jump_has_the_time_a_busy_mac_needs(self):
+        import testkit
+        given = []
+        testkit.patch(self, ui.engine.terms, "focus", lambda app, tty, deadline: given.append(deadline) or "focused")
+        ui.Adapter().focus({"tty": "ttys022", "pid": 1})
+        self.assertEqual((given, ui.FOCUS_DEADLINE), ([ui.engine.terms.JUMP_DEADLINE], ui.engine.terms.JUMP_DEADLINE))
+
     def test_a_long_form_tty_is_not_doubled(self):
         seen = {}
 

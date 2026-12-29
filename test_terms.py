@@ -863,6 +863,7 @@ class SeenWindows:
         self.windows, self.on_select, self.stays = windows, on_select, stays
         self.away, self.slow, self.looked = away or {}, slow, 0
         self.calls, self.front = [], None
+        self.end, self.clock = float("inf"), time.monotonic     # past it macOS is asked nothing
 
     def elsewhere(self, end, aside):
         assert aside == "quick-terminal", aside
@@ -888,7 +889,7 @@ class SeenWindows:
         return name in self.windows or bool(self.raised) and time.monotonic() >= self.raised + self.goes
 
     def in_front(self, name):
-        return self.front == name and self.here(name)
+        return self.clock() < self.end and self.front == name and self.here(name)
 
 
 def ps_says(argv, code, table):
@@ -966,22 +967,54 @@ class TestARexWindowIsRaised(unittest.TestCase):
                 self.assertEqual((said, [m[0] for m in moved]), ("focused /dev/ttys058", self.RAISED))
                 self.assertEqual(moved[1], ("raise", "far"))    # it and then Rex: both switch a desktop
 
-    def test_the_list_s_time_is_enough_when_each_call_is_slow(self):
+    def slow(self, each, deadline, seen, **kw):
+        """A jump where ps, open and each call of Rex's tool take `each` seconds,
+        and one that has less is cut off: (what it says, what moved, seconds)."""
+        now, lock = [100.0], threading.Lock()
+
+        def clock(timeout):
+            with lock:
+                now[0] += min(each, timeout)
+            if each > timeout:
+                raise subprocess.TimeoutExpired("rex", timeout)
+
+        def sleep(seconds):
+            now[0] += seconds
+        testkit.patch(self, engine.terms, "time", mock.Mock(monotonic=lambda: now[0], sleep=sleep))
+        if seen is not None:
+            seen.end, seen.clock = 100.0 + deadline, lambda: now[0]
+        calls = self.rex(seen=seen, names={503: "block:b"}, clock=clock, **kw)
+        said = terms.focus(terms.REX, "ttys058", deadline)
+        return said, [c[0] for c in calls if c[0] in TestAJumpToARexPane.MOVES], now[0] - 100
+
+    def test_a_window_comes_to_the_front_when_each_call_is_slow(self):
         # a load of 300: ps and each call of Rex's tool took 0.3 to 0.9 s, and the
         # jump ended when Rex was asked, before it was brought to the front
-        # (2026-12-29)
-        def jump(each, deadline):
-            now, lock = [100.0], threading.Lock()
+        # (2026-12-29). 5 s is what a list opened before that gives a jump
+        for each, deadline in ((0.75, terms.JUMP_DEADLINE), (0.5, 5.0)):
+            with self.subTest(each):
+                seen = SeenWindows(out=[self.B, True])
+                said, moved, _took = self.slow(each, deadline, seen, one_tab=True)
+                self.assertEqual((said, moved, seen.front),
+                                 ("focused /dev/ttys058", ["session.focus_block", "open"], "out"))
 
-            def clock(_timeout):
-                with lock:
-                    now[0] += each
-            testkit.patch(self, engine.terms, "time", mock.Mock(monotonic=lambda: now[0]))
-            self.rex(seen=SeenWindows(out=[self.B, True]), names={503: "block:b"}, clock=clock)
-            return terms.focus(terms.REX, "ttys058", deadline)
-        self.assertEqual(jump(0.6, terms.JUMP_DEADLINE), "focused /dev/ttys058")
-        self.assertIn("not in front?", jump(0.6, 5.0))          # control: the time it had
-        self.assertLessEqual(terms.JUMP_DEADLINE, 10)           # and an app that hangs is still said
+    def test_rex_once_asked_is_brought_to_the_front(self):
+        # the look for its window used the time up: Rex is asked, and no longer
+        # left behind another app
+        for name, seen in (("no window is it", SeenWindows(out=["x - other", True])), ("no permission", None)):
+            for each, deadline in ((0.9, terms.JUMP_DEADLINE), (0.75, terms.JUMP_DEADLINE), (0.6, 5.0)):
+                with self.subTest(name, each=each):
+                    self.assertEqual(self.slow(each, deadline, seen, windows=2)[1], list(TestAJumpToARexPane.MOVES))
+
+    def test_a_rex_that_answers_nothing_more_is_said_in_time(self):
+        for method in ("session.view", "session.focus_block", "client.perform"):
+            with self.subTest(method):
+                said, _moved, took = self.slow(0.1, terms.JUMP_DEADLINE, SeenWindows(out=["x - other", True]),
+                                               fail={method: subprocess.TimeoutExpired("rex", 1)}, windows=2)
+                self.assertFalse(said.startswith("focused"), said)
+                self.assertLessEqual(took, 13)
+        self.assertLessEqual(self.slow(20, terms.JUMP_DEADLINE, None)[2], terms.JUMP_DEADLINE)
+        self.assertLessEqual(terms.JUMP_DEADLINE, 10)
 
     def test_the_only_tab_is_found_on_another_desktop_without_a_name(self):
         said, moved = self.went(SeenWindows(away={"far": ["Node ~ - work", True]}), titles={"block:b": ""},
@@ -1058,7 +1091,7 @@ class TestARexWindowIsRaised(unittest.TestCase):
         testkit.patch(self, engine.terms, "app_windows", lambda pid, end: contextlib.nullcontext(seen))
         seen.calls = [("client.perform",)]                      # shown as soon as it is asked for
         self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0), "focused /dev/ttys058")
-        self.assertLess(views[0], 3.1)                          # it had not the whole jump
+        self.assertLessEqual(views[0], 5.0)                     # what comes after has its own time
 
     def test_a_late_look_leaves_time_to_go_to_that_desktop(self):
         said, _moved = self.went_in(3.5, SeenWindows(away={"far": [self.B, True]}, slow=9, goes=1.5))
@@ -1210,8 +1243,8 @@ class TestARexWindowIsRaised(unittest.TestCase):
         asked = [(c[1]["block_id"], c[2]["timeout"]) for c in calls
                  if c[0] == "block.method" and c[1]["method"] == "title"]
         self.assertEqual([b for b, _t in asked], ["block:b", "block:a"])        # not again after it is shown
-        self.assertLessEqual(asked[0][1], terms.REX_PANE_WAIT)
-        self.assertLess(asked[1][1], terms.REX_PANE_WAIT - 0.05)
+        self.assertLessEqual(asked[0][1], terms.REX_WINDOW_WAIT)
+        self.assertLess(asked[1][1], terms.REX_WINDOW_WAIT - 0.05)
 
     def test_two_windows_with_a_terminal_and_its_name_prove_none(self):
         testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
@@ -1255,7 +1288,7 @@ class TestARexWindowIsRaised(unittest.TestCase):
         said, moved = self.went_in(1.6, SeenWindows(out=["x - other", True]))
         self.assertTrue(said.startswith(terms.WENT[1]), said)
         self.assertIn("open", [m[0] for m in moved])
-        self.assertLess(time.monotonic() - began, 1.6)
+        self.assertLess(time.monotonic() - began, terms.REX_FINISH)
 
     def test_a_minimized_window_is_taken_out_of_the_dock_first(self):
         did = []
@@ -1696,7 +1729,7 @@ class TestAJumpToARexPane(unittest.TestCase):
         self.assertGreater(len(left), 8)
         for timeout, was_left in left:
             self.assertLessEqual(timeout, was_left + 0.3 * 8 + 0.001)       # eight at a time
-        self.assertLess(left[-1][0], 3.0)
+        self.assertLess(left[-1][0], terms.REX_FINISH)
 
     def test_nothing_starts_after_the_deadline(self):
         now, starts, lock = [100.0], [], threading.Lock()

@@ -792,14 +792,20 @@ REX_CLI = os.path.expanduser("~/Library/Application Support/com.superlogical.rex
 
 
 REX_PANE_WAIT = 1.5             # one pane that never answers does not use up a jump
+# which window it is takes three calls or more, one after the other: they had 1.5 s
+# together, and on a busy Mac the first took it (2026-12-29)
+REX_WINDOW_WAIT = 3.0
 # its New Tab says yes before the tab is there, and `open` before Rex is in
 # front (0.3 s each, measured)
 REX_TAB_WAIT = 3.0
 # to look for its windows on other desktops: 1,500 numbers in 0.4 s, on a busy
 # Mac in 2.4 (2026-12-28). After 19 hours the newest had the number 408
 REX_AWAY_WAIT = 1.5
-# what comes after a window is looked for: Rex is asked to show the session,
-# the pane, and macOS to bring the app
+# to show the session, the pane, bring the app and look which pane is in front:
+# their own time, however long the pane was looked for. On a busy Mac each took up
+# to 0.9 s, and Rex was asked and then left behind another app (2026-12-29)
+REX_FINISH = 4.0
+# of that, what a second look for the window leaves: to bring the app, and look
 REX_AFTER_A_LOOK = 2.0
 _FRONT_PID = re.compile(r'\bpid"?\s*=\s*(\d+)')
 # Rex resumes what its panes ran: 4 s after its server's start, measured on an
@@ -1160,7 +1166,7 @@ class Rex(App):
         there: such a tab is found only as the one tab of its session.
 
         One on another desktop is looked for when none here is it."""
-        whole, end = end, min(end, time.monotonic() + REX_PANE_WAIT)    # for all of them together
+        whole, end = end, min(end, time.monotonic() + REX_WINDOW_WAIT)  # for all of them together
 
         def title(block, of=session["session_id"]):
             try:
@@ -1182,7 +1188,7 @@ class Rex(App):
             shown = of_session(windows.titles())
             if not shown:
                 shown = of_session(windows.elsewhere(whole, self.quick_session))
-                end = min(whole, time.monotonic() + REX_PANE_WAIT)
+                end = min(whole, time.monotonic() + REX_WINDOW_WAIT)
             if not shown:
                 return None
             sessions = self._call(end, "session.list").get("sessions") or []
@@ -1193,7 +1199,7 @@ class Rex(App):
             named = [w for w, name in shown if its and name == its]
             if its and others and not named:
                 named = [w for w, name in of_session(windows.elsewhere(whole, self.quick_session)) if name == its]
-                end = min(whole, time.monotonic() + REX_PANE_WAIT)
+                end = min(whole, time.monotonic() + REX_WINDOW_WAIT)
             if named:
                 with concurrent.futures.ThreadPoolExecutor(8) as pool:
                     taken = pool.map(lambda other: words(title(*other)), [o for o in others if o[0]])
@@ -1252,10 +1258,13 @@ class Rex(App):
 
         def there(client, apps, session, tab, block_id, windows, end):
             sid = session["session_id"]
-            now, window = time.monotonic(), None
+            window = None
             if windows is not None:
                 with contextlib.suppress(subprocess.TimeoutExpired):
-                    window = self._shown_in(windows, session, tab, max(end - REX_AFTER_A_LOOK, (now + end) / 2))
+                    window = self._shown_in(windows, session, tab, end)
+            end = max(end, time.monotonic() + REX_FINISH)
+            if windows is not None:
+                windows.end = end
             asked = not window
             away = bool(window) and not windows.here(window)
             if asked:
@@ -1264,7 +1273,8 @@ class Rex(App):
             try:
                 self._call(end, "session.focus_block", {"session_id": sid, "block_id": block_id})
                 if window is None and windows is not None:      # it leaves time for what comes after
-                    window = self._soon(end - 1.0, lambda: self._window(windows, session, tab, block_id, end))
+                    until = end - REX_AFTER_A_LOOK
+                    window = self._soon(until, lambda: self._window(windows, session, tab, block_id, until))
                 if window:
                     windows.bring_up(window)
                 behind = self._front(end)

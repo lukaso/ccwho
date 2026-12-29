@@ -1919,14 +1919,17 @@ class CcwhoUi(App):
           - a box is on top of the list (review 3): its screen is not the
             one the call runs after, and the scroll waits for the box to
             close - the wheel cannot move the list under a box;
-          - the row you are on still mounts, past MOUNT_PATIENCE (review 3).
+          - the row you are on still mounts, past MOUNT_PATIENCE (review 3);
+          - it is mounted and has no place yet: a scroll to it goes nowhere, and
+            it stayed out of view (2026-12-29). A list that is not shown (the
+            detail alone, in a narrow window) gives no row a place: no wait.
         """
         if getattr(self, "_batch_count", 0):
             return False
         listing, widget = self.part("#list"), self.highlighted_widget()
         if listing is None or listing.screen is not self.screen:
             return False
-        return widget is None or widget.is_mounted
+        return widget is None or widget.is_mounted and bool(widget.virtual_region.size or not listing.display)
 
     def keep_again(self):
         """The one retry that waits: each scan under a box asks again, and a

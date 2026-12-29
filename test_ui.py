@@ -1867,6 +1867,51 @@ class TestARebuildIsOnePaint(UiTest):
         frames, lit = await self.scan_above(hook)
         self.assertTrue(self.lit_in(frames[-1], lit), "\n".join(frames[-1]))
 
+    async def test_the_scroll_back_waits_for_the_row_to_have_a_place(self):
+        """The two tests around this one failed now and then on a busy Mac: the
+        row was mounted and not laid out yet, the scroll to it went nowhere,
+        and it was spent (2026-12-29). Textual runs a call for after a refresh
+        at once when there is nothing to paint: here it always does."""
+        placed = []
+
+        def hook(app, rows):
+            real, settled = app.built, app.list_settled
+
+            def at_once(callback, *args):
+                def run():                  # the moment no hold is on
+                    asyncio.get_running_loop().call_soon(run) if app._batch_count else callback(*args)
+                run()
+
+            def built_and_nothing_to_paint(keep):
+                app.call_after_refresh = at_once
+                try:
+                    real(keep)
+                finally:
+                    del app.call_after_refresh
+
+            def look():
+                widget = app.highlighted_widget()
+                placed.append(bool(widget and widget.is_mounted and not app._batch_count
+                                   and not widget.virtual_region.size))
+                return settled()
+            app.built, app.list_settled = built_and_nothing_to_paint, look
+        frames, lit = await self.scan_above(hook)
+        self.assertIn(True, placed, "it was never asked too early: this test shows nothing")
+        self.assertTrue(self.lit_in(frames[-1], lit), "\n".join(frames[-1]))
+
+    async def test_a_list_that_is_not_shown_is_not_waited_for(self):
+        # the detail alone in a narrow window: no row has a place until it closes
+        app = self.app(collector=FakeCollector(fleet=ui.Fleet(many(4), True, "12:00:00")))
+        async with app.run_test(size=(100, 30)) as pilot:
+            await self.settled(pilot)
+            app.query_one("#list").display = False
+            await self.settled(pilot)
+            self.assertFalse(app.highlighted_widget().virtual_region.size)
+            app.keep_asked = 1
+            app.keep_in_view()
+            await self.settled(pilot)
+            self.assertEqual((app.keep_asked, app.keep_waiting), (0, False))
+
     async def test_a_hold_still_on_after_the_build_does_not_lose_the_scroll_back(self):
         """Textual holds the screen for its own reasons too: the scroll back
         waits for that hold to end, and for the layout after it."""

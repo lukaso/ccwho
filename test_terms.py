@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import fcntl
+import itertools
 import json
 import os
 import re
@@ -1559,12 +1560,16 @@ class TestAJumpToARexPane(unittest.TestCase):
 
     def rex(self, clients=None, fail=None, lands="block:b", pids=None, ps=None, binary=True,
             opens=0, nowhere=(), clock=None, others=(), windows=1, seen=None, titles=None, other=None,
-            one_tab=False, quick="quick-terminal", names=None, owners=None):
+            one_tab=False, quick="quick-terminal", names=None, owners=None, gives_back=None, settles=99, other_tab=False):
         """A Rex with sessions s1 (panes a, b in windows w1, w2) and the quick
         terminal's; `fail` maps a method - or (method, id) for one session or pane -
         to (exit code, stdout, stderr) or an exception. `names` maps a process to
-        the pane its environment names; `owners` a pane to the program that set its title."""
+        the pane its environment names; `owners` a pane to the program that set its title.
+        `gives_back` is (pane, seconds, times): the app gives the focus back to the
+        pane its window had, so long after it comes to the front (2026-12-30), and
+        for `settles` seconds at most. `other_tab`: pane a's is in front before."""
         calls, fail = [], fail or {}
+        self.focused, due = [lands], []
         pids = pids or {"block:a": 501, "block:b": 502, "block:q": 504}
         blocks = {"session:s1": [("block:a", "window:w1"), ("block:b", "window:w2")],
                   "session:q": [("block:q", "window:wq")] + [(b, "window:wq") for b in others]}
@@ -1606,10 +1611,20 @@ class TestAJumpToARexPane(unittest.TestCase):
                 return {"active_window_id": "window:w9",
                         "windows": [{"window_id": "window:w9", "focused_block_id": "block:twin"}]}
             if method == "session.view":
-                return {"active_window_id": "window:w2",
+                return {"active_window_id": "window:w1" if other_tab and not any(
+                            c[0] == "session.focus_block" for c in calls) else "window:w2",
                         "windows": [{"window_id": "window:w1", "focused_block_id": "block:a"}][one_tab:]
-                        + [{"window_id": "window:w2", "focused_block_id": lands}]}
+                        + [{"window_id": "window:w2", "focused_block_id": now_focused()}]}
+            if method == "session.focus_block" and gives_back:
+                self.focused[0] = args["block_id"]
             return {}
+
+        def now_focused():
+            if due and 0 <= time.monotonic() - due[0] < settles and self.focused[0] != gives_back[0]:
+                due.pop(0)
+                self.focused[0] = gives_back[0]
+            return self.focused[0]
+        self.now_focused = now_focused
 
         def run(argv, **kw):
             self.assertIsNotNone(kw.get("timeout"), argv)       # never without a deadline
@@ -1619,6 +1634,8 @@ class TestAJumpToARexPane(unittest.TestCase):
                 return ps_says(argv, *(ps or (0, self.PS)))
             if argv[0] == "open":
                 calls.append(("open", argv[1:], kw))
+                if gives_back and not opens:
+                    due[:] = [time.monotonic() + gives_back[1]] * gives_back[2]
                 return subprocess.CompletedProcess(argv, opens, "", "/Users/me/secret")
             self.assertEqual(argv[0], "/fake/rex")
             if not binary:
@@ -1636,6 +1653,7 @@ class TestAJumpToARexPane(unittest.TestCase):
         testkit.patch(self, subprocess, "run", run)
         testkit.patch(self, engine.terms, "REX_CLI", "/fake/rex")
         testkit.patch(self, engine.terms, "tty_names", lambda: {f"16/{n}": f"ttys{n:03d}" for n in range(100)})
+        testkit.patch(self, engine.terms, "REX_STAYS", 0.5 if gives_back else 0.0)
         self.read = []
 
         def buffer(pid):
@@ -1704,6 +1722,87 @@ class TestAJumpToARexPane(unittest.TestCase):
         self.rex(windows=3, lands="block:x")
         self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0),
                          "asked for /dev/ttys058 but landed on another pane")
+
+    def asked_for(self, calls):
+        return [c[1]["block_id"] for c in calls if c[0] == "session.focus_block"]
+
+    def ends_on(self):
+        time.sleep(0.25)                    # what Rex does late is done by now
+        return self.now_focused()
+
+    def test_a_pane_rex_takes_the_focus_from_is_asked_for_again(self):
+        # a tab of seven panes came to the front, and Rex gave the focus back to
+        # the pane it had there before (2026-12-30): at once, or a moment later
+        for windows, title in ((1, None), (3, "pane c - work")):
+            for after in (0.0, 0.2):
+                with self.subTest(windows=windows, after=after):
+                    calls = self.rex(windows=windows, lands="block:c", gives_back=("block:c", after, 1),
+                                     seen=title and SeenWindows(out=[title, True]))
+                    said = terms.focus(terms.REX, "ttys058", 5.0)
+                    self.assertEqual((said, self.ends_on()), ("focused /dev/ttys058", "block:b"))
+                    self.assertEqual(self.asked_for(calls), ["block:b"] * 2)
+
+    def test_it_is_watched_once_its_window_is_there(self):
+        # macOS goes to another desktop first: Rex gives the focus back after that
+        calls = self.rex(windows=3, lands="block:c", gives_back=("block:c", 0.8, 1),
+                         seen=SeenWindows(away={"far": ["pane c - work", True]}, goes=0.7))
+        said = terms.focus(terms.REX, "ttys058", 5.0)
+        self.assertEqual((said, self.ends_on()), ("focused /dev/ttys058", "block:b"))
+        self.assertEqual(len(self.asked_for(calls)), 2)
+
+    def test_a_pane_rex_keeps_taking_the_focus_from_is_said(self):
+        calls = self.rex(lands="block:c", gives_back=("block:c", 0.0, 99))
+        self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0),
+                         "asked for /dev/ttys058 but landed on another pane")
+        self.assertEqual(len(self.asked_for(calls)), 3)
+
+    def test_a_window_that_takes_a_moment_to_settle(self):
+        # both asks were used up in a few ms (review)
+        calls = self.rex(lands="block:c", gives_back=("block:c", 0.0, 99), settles=0.15)
+        said = terms.focus(terms.REX, "ttys058", 5.0)
+        self.assertEqual((said, self.ends_on()), ("focused /dev/ttys058", "block:b"))
+        self.assertEqual(len(self.asked_for(calls)), 3)
+
+    def test_a_pane_you_go_to_meanwhile_keeps_the_focus(self):
+        # not one that had it before: you chose it (review)
+        calls = self.rex(lands="block:c", gives_back=("block:x", 0.0, 1))
+        self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0),
+                         "asked for /dev/ttys058 but landed on another pane")
+        self.assertEqual((self.ends_on(), self.asked_for(calls)), ("block:x", ["block:b"]))
+
+    def test_the_pane_of_its_tab_and_the_one_in_front_had_it_before(self):
+        for pane, title in itertools.product(("block:a", "block:c"), (None, "pane c - work")):
+            with self.subTest(pane, title=title):
+                calls = self.rex(lands="block:c", gives_back=(pane, 0.0, 1), other_tab=True,
+                                 seen=title and SeenWindows(out=[title, True]))
+                said = terms.focus(terms.REX, "ttys058", 5.0)
+                self.assertEqual((said, self.ends_on()), ("focused /dev/ttys058", "block:b"))
+                self.assertEqual(len(self.asked_for(calls)), 2)
+
+    def test_a_pane_that_stays_is_asked_for_once(self):                   # control
+        calls = self.rex(lands="block:c", gives_back=("block:c", 0.0, 0))
+        self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0), "focused /dev/ttys058")
+        self.assertEqual(self.asked_for(calls), ["block:b"])
+
+    def test_time_used_up_while_it_is_watched(self):
+        # what was seen last is said; when nothing was, that Rex gave no answer
+        # (the first look is the one before the jump)
+        for looks, times, said in ((2, 0, "focused /dev/ttys058"),
+                                   (2, 1, "asked for /dev/ttys058 but landed on another pane"),
+                                   (1, 0, "Rex did not answer in 5s")):
+            with self.subTest(looks=looks, times=times):
+                self.rex(gives_back=("block:c", 0.0, times), lands="block:c")
+                real, seen = terms.REX._call, []
+
+                def call(end, method, args=None, real=real, seen=seen, looks=looks):
+                    if method == "session.view":
+                        seen.append(method)
+                        if len(seen) > looks:
+                            raise subprocess.TimeoutExpired("rex", 1)
+                    return real(end, method, args)
+                with mock.patch.object(terms.REX, "_call", call):
+                    self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0), said)
+                self.assertEqual(len(seen), looks + 1)
 
     def test_the_pane_is_looked_up_before_the_app(self):
         # with the app closed, a tty of no pane is still "not found"

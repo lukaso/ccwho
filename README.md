@@ -114,6 +114,8 @@ first. From then on `ccwho doctor` checks the iTerm2 steps too.
 
 ccwho runs in a Rex pane, and a session in a Rex pane has a window to go to: Enter
 (or `ccwho open`) shows its Rex session, tab and pane, and brings Rex to the front.
+In a tab of several panes Rex can give the focus back to the pane it was on before: ccwho
+watches for half a second once the window is there, and asks for the pane again.
 
 **Turn on Remote Control in Rex: Settings > General.** Rex refuses to show a pane or
 open a tab for another program without it, and only you can turn it on. While it is off,

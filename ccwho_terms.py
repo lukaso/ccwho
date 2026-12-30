@@ -805,6 +805,10 @@ REX_AWAY_WAIT = 1.5
 # their own time, however long the pane was looked for. On a busy Mac each took up
 # to 0.9 s, and Rex was asked and then left behind another app (2026-12-29)
 REX_FINISH = 4.0
+# once its window is in front, Rex can give the focus back to the pane that had it
+# there: the pane asked for is watched this long, and asked for again
+REX_STAYS = 0.5
+REX_ASK_AGAIN = 0.2             # between two asks: its window takes a moment to settle
 # of that, what a second look for the window leaves: to bring the app, and look
 REX_AFTER_A_LOOK = 2.0
 # before that, for the window of the session to come up: Rex is asked if it would do
@@ -1255,17 +1259,53 @@ class Rex(App):
                 return said
             time.sleep(0.05)
 
+    @staticmethod
+    def _focused(view, tab=None):
+        """The focused pane of the tab in front, and of `tab`."""
+        tabs = (view.get("active_window_id"), tab)
+        return {w.get("focused_block_id") for w in view.get("windows") or [] if w.get("window_id") in tabs}
+
+    def _stays(self, sid, block_id, before, end):
+        """Is the pane the one in front, for REX_STAYS? When its window comes to
+        the front, Rex can give the focus back to a pane that had it `before`: in
+        a tab of seven panes the wrong one was in front (2026-12-30). So it is
+        asked for again, twice at most - not when another pane has the focus:
+        you went there."""
+        front, again, asked, until = None, 0, float("-inf"), time.monotonic() + REX_STAYS
+        try:
+            while True:
+                front = self._focused(self._call(end, "session.view", {"session_id": sid}))
+                now = time.monotonic()
+                if front == {block_id}:
+                    if now >= until:
+                        return True
+                elif not front <= before:
+                    return False
+                elif now >= asked + REX_ASK_AGAIN:
+                    if again == 2:
+                        return False
+                    self._call(end, "session.focus_block", {"session_id": sid, "block_id": block_id})
+                    again, asked = again + 1, time.monotonic()
+                    until = asked + REX_STAYS
+                time.sleep(0.05)
+        except subprocess.TimeoutExpired:
+            if front is None:
+                raise
+            return front == {block_id}
+
     def _shown_in(self, windows, session, tab, end):
-        """The window that shows the tab now, by the pane it has in front. Read
-        twice: Claude Code changes the mark before its title as it works."""
+        """(the window that shows the tab now, by the pane it has in front; the
+        panes that have the focus). Read twice: Claude Code changes the mark
+        before its title as it works."""
         window = None
         for _again in range(2):
-            tabs = self._call(end, "session.view", {"session_id": session["session_id"]}).get("windows") or []
-            now = next((w.get("focused_block_id") for w in tabs if w.get("window_id") == tab), None)
+            view = self._call(end, "session.view", {"session_id": session["session_id"]})
+            now = next((w.get("focused_block_id") for w in view.get("windows") or []
+                        if w.get("window_id") == tab), None)
             window = self._window(windows, session, tab, now, end) if now else None
             if window is not None:
                 break
-        return window
+        return window, self._focused(view, tab)
 
     def jump(self, device, deadline):
         hint = (f"{WENT[1]}{device} - not in front? Look in Rex's main window, and click"
@@ -1289,13 +1329,15 @@ class Rex(App):
 
         def there(client, apps, session, tab, block_id, windows, end):
             sid = session["session_id"]
-            window = None
+            window = before = None
             if windows is not None:
                 with contextlib.suppress(subprocess.TimeoutExpired):
-                    window = self._shown_in(windows, session, tab, end)
+                    window, before = self._shown_in(windows, session, tab, end)
             end = max(end, time.monotonic() + REX_FINISH)
             if windows is not None:
                 windows.end = end
+            if before is None:
+                before = self._focused(self._call(end, "session.view", {"session_id": sid}), tab)
             asked = not window
             away = bool(window) and not windows.here(window)
             if asked:
@@ -1314,14 +1356,14 @@ class Rex(App):
                 behind = self._front(end)
                 if behind:
                     return f"Rex has it, but {behind}"
-                view = self._call(end, "session.view", {"session_id": sid})
-                front = next((w.get("focused_block_id") for w in view.get("windows") or []
-                              if w.get("window_id") == view.get("active_window_id")), None)
-                if front != block_id:
+                # to go to another desktop takes 1.8 s; the pane is watched after that
+                came = window and self._soon(end - (0.2 if away else 1.0),
+                                             lambda: windows.in_front(window) or None)
+                end = max(end, time.monotonic() + REX_AFTER_A_LOOK)
+                if not self._stays(sid, block_id, before, end):
                     return f"asked for {device} but landed on another pane"
                 if window:
-                    # to go to another desktop takes 1.8 s, and nothing comes after it
-                    if self._soon(end - (0.2 if away else 1.0), lambda: windows.in_front(window) or None):
+                    if came:
                         return f"focused {device}"
                     if away:
                         return f"{WENT[1]}{device} - not in front? Its window is on another desktop"

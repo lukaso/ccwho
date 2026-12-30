@@ -807,6 +807,9 @@ REX_AWAY_WAIT = 1.5
 REX_FINISH = 4.0
 # of that, what a second look for the window leaves: to bring the app, and look
 REX_AFTER_A_LOOK = 2.0
+# before that, for the window of the session to come up: Rex is asked if it would do
+# it (0.9 s on a busy Mac), and macOS goes to another desktop in 1.8 s
+REX_COMES_UP = 3.0
 _FRONT_PID = re.compile(r'\bpid"?\s*=\s*(\d+)')
 # Rex resumes what its panes ran: 4 s after its server's start, measured on an
 # idle Mac; a Mac that has just started is slower
@@ -1025,11 +1028,7 @@ class Rex(App):
         Where it has no place for a tab, in a new session."""
         table = self._processes(end)[0]
         client, before = self._app_client(table, end), self._terminals(end)
-        try:                    # what can be refused is asked before the screen moves
-            self._call(end, "client.perform", {"client_id": client, "action": "session.refresh"})
-        except _RexSaid as ex:
-            if ex.here:
-                raise
+        self._refused(client, end)
         behind = self._front(end) or self._not_in_front(self.pids_in(table), end)
         if behind:
             raise _RexSaid(behind)
@@ -1161,15 +1160,24 @@ class Rex(App):
         return [(w, name[:-len(ending)]) for w, name in there
                 if name.endswith(ending) and windows.shows_a_terminal(w)]
 
-    def _come_up(self, windows, session, end):
+    def _refused(self, client, end):
+        """Raises what Rex refuses with, before the screen moves."""
+        try:
+            self._call(end, "client.perform", {"client_id": client, "action": "session.refresh"})
+        except _RexSaid as ex:
+            if ex.here:
+                raise
+
+    def _come_up(self, client, windows, session, end):
         """Bring up the window that has the session, whichever of its tabs it
         shows: Rex shows a tab in the window that is in front, in place of what
         is there, and from its quick terminal it showed none (2026-12-30)."""
-        end -= REX_AFTER_A_LOOK
         shown = (self._of_session(windows, session, windows.titles())
                  or self._of_session(windows, session, windows.elsewhere(end, self.quick_session)))
         if shown:
             window = shown[0][0]
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                self._refused(client, end)
             windows.bring_up(window)
             self._soon(end, lambda: windows.in_front(window) or None)
 
@@ -1292,8 +1300,9 @@ class Rex(App):
             away = bool(window) and not windows.here(window)
             if asked:
                 if windows is not None:
-                    self._come_up(windows, session, end)
-                # then what can be refused: nothing else has moved
+                    self._come_up(client, windows, session, time.monotonic() + REX_COMES_UP)
+                    windows.end = end = max(end, time.monotonic() + REX_FINISH)
+                # first what can be refused: then nothing has moved but that window
                 self._show(client, sid, tab, end)
             try:
                 self._call(end, "session.focus_block", {"session_id": sid, "block_id": block_id})

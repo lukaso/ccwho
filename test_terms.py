@@ -868,6 +868,10 @@ class SeenWindows:
         self.calls, self.front = [], None
         self.end, self.clock = float("inf"), time.monotonic     # past it macOS is asked nothing
 
+    @staticmethod
+    def shown(call):
+        return call[0] == "client.perform" and call[1:] != () and call[1]["action"] == "session.select"
+
     def elsewhere(self, end, aside):
         assert aside == "quick-terminal", aside
         self.looked += 1
@@ -876,12 +880,12 @@ class SeenWindows:
         return [(name, title) for name, (title, _t) in self.away.items()]
 
     def titles(self):
-        asked = next((i for i, c in enumerate(self.calls) if c[0] == "client.perform"), None)
+        asked = next((i for i, c in enumerate(self.calls) if self.shown(c)), None)
         if self.shows and asked is not None:
-            front = [c[1] for c in self.calls[:asked] if c[0] == "raise"] or list(self.windows)
+            front = [c[1] for c in self.calls[:asked] if c[0] == "raise"] or list(self.windows)[:1]
             (self.away if front[-1] in self.away else self.windows)[front[-1]] = self.shows
             self.shows = None
-        if self.on_select and any(c[0] == "client.perform" for c in self.calls):
+        if self.on_select and any(self.shown(c) for c in self.calls):
             name, what = self.on_select
             self.windows[name] = what
         return [(name, title) for name, (title, _t) in self.windows.items()]
@@ -892,10 +896,10 @@ class SeenWindows:
     def bring_up(self, name):
         self.calls.append(("raise", name))
         self.front = None if self.stays else name
-        self.raised = time.monotonic()
+        self.raised = self.clock()
 
     def here(self, name):
-        return name in self.windows or bool(self.raised) and time.monotonic() >= self.raised + self.goes
+        return name in self.windows or bool(self.raised) and self.clock() >= self.raised + self.goes
 
     def in_front(self, name):
         return self.clock() < self.end and self.front == name and self.here(name)
@@ -938,7 +942,12 @@ class TestARexWindowIsRaised(unittest.TestCase):
 
     def went_in(self, deadline, seen, **kw):
         calls = self.rex(windows=3, seen=seen, **kw)
-        return terms.focus(terms.REX, "ttys058", deadline), [c[:2] for c in calls if c[0] in self.MOVES]
+        return terms.focus(terms.REX, "ttys058", deadline), [
+            c[:2] for c in calls if c[0] in self.MOVES and not self.only_asks(c)]
+
+    @staticmethod
+    def only_asks(call):            # nothing moves: it is asked for what Rex would refuse
+        return call[0] == "client.perform" and call[1]["action"] == "session.refresh"
 
     def test_the_window_that_shows_it_and_no_other_changes(self):
         said, moved = self.went(SeenWindows(main=["x - other", True], out=[self.B, True]))
@@ -1056,7 +1065,8 @@ class TestARexWindowIsRaised(unittest.TestCase):
             seen.end, seen.clock = 100.0 + deadline, lambda: now[0]
         calls = self.rex(seen=seen, names={503: "block:b"}, clock=clock, **kw)
         said = terms.focus(terms.REX, "ttys058", deadline)
-        return said, [c[0] for c in calls if c[0] in TestAJumpToARexPane.MOVES], now[0] - 100
+        return said, [c[0] for c in calls if c[0] in TestAJumpToARexPane.MOVES
+                      and not self.only_asks(c)], now[0] - 100
 
     def test_a_window_comes_to_the_front_when_each_call_is_slow(self):
         # a load of 300: ps and each call of Rex's tool took 0.3 to 0.9 s, and the
@@ -1077,9 +1087,43 @@ class TestARexWindowIsRaised(unittest.TestCase):
                 self.assertEqual((moved, seen.front, seen.titles()[1]),
                                  (list(TestAJumpToARexPane.MOVES), "work", ("work", self.B)))
 
-    def test_a_window_that_does_not_come_up_leaves_time_for_the_rest(self):
-        seen = SeenWindows(work=["pane a - work", True], stays=True)
-        self.assertEqual(self.slow(0.4, 5.0, seen, windows=2)[1], list(TestAJumpToARexPane.MOVES))
+    def test_a_window_that_comes_up_late_or_never_leaves_time_for_the_rest(self):
+        # to go to another desktop takes 1.8 s
+        for name in ("never", "late"):
+            for each in (0.1, 0.4, 0.6, 0.75, 0.9):
+                for deadline in (5.0, terms.JUMP_DEADLINE):
+                    with self.subTest(name, each=each, deadline=deadline):
+                        work = {"work": ["pane a - work", True]}
+                        seen = SeenWindows(shows=[self.B, True], **(
+                            dict(work, stays=True) if name == "never" else {"away": work, "goes": 1.8}))
+                        said, moved, took = self.slow(each, deadline, seen, windows=2)
+                        self.assertEqual(moved, list(TestAJumpToARexPane.MOVES))
+                        self.assertLessEqual(took, 15)
+                        if name == "late" and each < 0.4:
+                            self.assertEqual(said, "focused /dev/ttys058")
+
+    def test_rex_waits_for_a_window_on_another_desktop_on_a_slow_mac_too(self):
+        real, there = terms.REX._show, []
+        for each in (0.1, 0.9):
+            seen = SeenWindows(shows=[self.B, True], away={"work": ["pane a - work", True]}, goes=1.8)
+            testkit.patch(self, terms.REX, "_show", lambda *a: there.append(seen.in_front("work")) or real(*a))
+            self.slow(each, terms.JUMP_DEADLINE, seen, windows=2)
+        self.assertEqual(there, [True, True])
+
+    def test_no_answer_to_what_rex_would_refuse_stops_no_jump(self):
+        self.rex(windows=3)
+        real = terms.REX._refused
+
+        def hangs(client, end):
+            real(client, end)
+            raise subprocess.TimeoutExpired("rex", 1)
+        testkit.patch(self, terms.REX, "_refused", hangs)
+        said, moved = self.went(SeenWindows(shows=[self.B, True], work=["pane a - work", True]))
+        self.assertEqual((said, [m[0] for m in moved]), ("focused /dev/ttys058", self.ASKED + ["raise", "open"]))
+
+    def test_of_two_windows_of_its_session_the_one_in_front_is_used(self):
+        seen = SeenWindows(shows=[self.B, True], one=["pane a - work", True], two=["pane c - work", True])
+        self.assertEqual((self.went(seen)[0], seen.front), ("focused /dev/ttys058", "one"))
 
     def test_rex_once_asked_is_brought_to_the_front(self):
         # the look for its window used the time up: Rex is asked, and no longer
@@ -1172,7 +1216,7 @@ class TestARexWindowIsRaised(unittest.TestCase):
         testkit.patch(self, terms.REX, "_call", call)
         seen = SeenWindows(on_select=("main", [self.B, True]), main=["x - other", True])
         testkit.patch(self, engine.terms, "app_windows", lambda pid, end: contextlib.nullcontext(seen))
-        seen.calls = [("client.perform",)]                      # shown as soon as it is asked for
+        seen.calls = [("client.perform", {"action": "session.select"})]                      # shown as soon as it is asked for
         self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0), "focused /dev/ttys058")
         self.assertLessEqual(views[0], 5.0)                     # what comes after has its own time
 
@@ -1315,7 +1359,7 @@ class TestARexWindowIsRaised(unittest.TestCase):
         said, moved = self.went(SeenWindows(out=[self.B, True]), titles={"block:a": self.TROUBLE[0]},
                                 fail={"client.perform": (1, "", "code=refused")})
         self.assertTrue(said.startswith("Rex refused"), said)
-        self.assertEqual([m[0] for m in moved], ["raise", "client.perform"])
+        self.assertEqual(moved, [])
 
     def test_names_are_waited_for_together_and_once(self):
         # with a tab that hangs there is still time to show the session
@@ -1388,6 +1432,13 @@ class TestARexWindowIsRaised(unittest.TestCase):
         said, moved = self.went(SeenWindows(a=["pane b - work 2", True], b=["a pane b - work", True]))
         self.none_after(moved)
         self.assertTrue(said.startswith(terms.WENT[1]), said)
+
+    def test_nothing_moves_when_rex_refuses(self):
+        no = {"client.perform": (1, "", "Turn on Remote Control in its Settings. (status=403 code=refused)")}
+        for where in ({"work": ["pane a - work", True]}, {"away": {"work": ["pane a - work", True]}}):
+            said, moved = self.went(SeenWindows(**where), fail=no)
+            self.assertIn("Remote Control", said)
+            self.assertNotIn("raise", [m[0] for m in moved])
 
     def test_no_remote_control_is_needed_for_a_window_that_shows_it(self):
         no = {"client.perform": (1, "", "Turn on Remote Control in its Settings. (status=403 code=refused)")}

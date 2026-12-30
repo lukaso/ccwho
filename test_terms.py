@@ -856,9 +856,12 @@ class TestAnAppsWindowsAreCounted(unittest.TestCase):
 class SeenWindows:
     """An app's windows as Accessibility gives them: name -> [title, has a terminal].
     Those in `away` are on another desktop: it lists them not, and to look for
-    them takes `slow` seconds. macOS goes there `goes` seconds after a raise."""
+    them takes `slow` seconds. macOS goes there `goes` seconds after a raise.
+    Rex shows a tab it is asked for in the window that is in front (measured
+    2026-12-30): `shows` is what that one has then, and the first is in front."""
 
-    def __init__(self, on_select=None, stays=False, away=None, slow=0, goes=0.0, **windows):
+    def __init__(self, on_select=None, stays=False, away=None, slow=0, goes=0.0, shows=None, **windows):
+        self.shows = shows
         self.goes, self.raised = goes, None
         self.windows, self.on_select, self.stays = windows, on_select, stays
         self.away, self.slow, self.looked = away or {}, slow, 0
@@ -868,10 +871,16 @@ class SeenWindows:
     def elsewhere(self, end, aside):
         assert aside == "quick-terminal", aside
         self.looked += 1
-        time.sleep(max(0, min(self.slow, end - 0.5 - time.monotonic())))
+        if self.looked == 1:                # what it found is kept
+            time.sleep(max(0, min(self.slow, end - 0.5 - time.monotonic())))
         return [(name, title) for name, (title, _t) in self.away.items()]
 
     def titles(self):
+        asked = next((i for i, c in enumerate(self.calls) if c[0] == "client.perform"), None)
+        if self.shows and asked is not None:
+            front = [c[1] for c in self.calls[:asked] if c[0] == "raise"] or list(self.windows)
+            (self.away if front[-1] in self.away else self.windows)[front[-1]] = self.shows
+            self.shows = None
         if self.on_select and any(c[0] == "client.perform" for c in self.calls):
             name, what = self.on_select
             self.windows[name] = what
@@ -918,6 +927,12 @@ class TestARexWindowIsRaised(unittest.TestCase):
     MOVES = ("client.perform", "session.focus_block", "raise", "open")
     B = "pane b - work"             # the tab of ttys058: its focused pane's title, its session's name
 
+    def none_after(self, moved):
+        """The window of its session comes up before Rex is asked, and none
+        that nothing proves after it."""
+        did = [m[0] for m in moved if m[0] in ("raise", "client.perform")]
+        self.assertEqual(did[-1:], ["client.perform"], did)
+
     def went(self, seen, **kw):
         return self.went_in(5.0, seen, **kw)
 
@@ -948,6 +963,62 @@ class TestARexWindowIsRaised(unittest.TestCase):
         self.assertEqual(said, "focused /dev/ttys058")
         self.assertEqual([m[0] for m in moved], ["client.perform", "session.focus_block", "raise", "open"])
         self.assertEqual(moved[2], ("raise", "main"))
+
+    ASKED = ["raise", "client.perform", "session.focus_block"]
+
+    def test_a_tab_is_shown_in_the_window_of_its_session(self):
+        # that window had another of its tabs in front: Rex was asked first, and it
+        # stayed behind with the tab it had (2026-12-30)
+        for where in ("windows", "away"):
+            with self.subTest(where):
+                work = {"work": ["pane a - work", True]}
+                seen = SeenWindows(shows=[self.B, True], main=["x - other", True],
+                                   **(work if where == "windows" else {"away": work}))
+                said, moved = self.went(seen)
+                self.assertEqual((said, [m[0] for m in moved]),
+                                 ("focused /dev/ttys058", self.ASKED + ["raise", "open"]))
+                self.assertEqual({m[1] for m in moved if m[0] == "raise"}, {"work"})
+                self.assertEqual(seen.windows["main"], ["x - other", True])         # what you looked at stays
+                self.assertEqual(getattr(seen, where)["work"], [self.B, True])
+
+    def test_rex_is_asked_when_that_window_is_in_front(self):
+        # macOS takes 1.8 s to go to another desktop: Rex would use the window before it
+        seen = SeenWindows(shows=[self.B, True], away={"work": ["pane a - work", True]}, goes=0.4)
+        there, calls = [], self.rex(windows=3, seen=seen)
+        real = terms.REX._show
+        testkit.patch(self, terms.REX, "_show", lambda *a: there.append(seen.in_front("work")) or real(*a))
+        self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0), "focused /dev/ttys058")
+        self.assertEqual((there, calls[-1][0]), ([True], "session.view"))
+
+    def test_one_that_does_not_come_up_stops_no_jump(self):
+        testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
+        said, moved = self.went(SeenWindows(work=["pane a - work", True], stays=True))
+        self.assertTrue(said.startswith(terms.WENT[1]), said)
+        self.assertEqual([m[0] for m in moved], self.ASKED + ["open"])
+
+    def test_a_notice_is_no_window_of_its_session(self):                   # control
+        testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
+        for name in ("pane a - work", "pane a - homework", "pane q - quick-terminal"):
+            _said, moved = self.went(SeenWindows(main=[name, name != "pane a - work"]))
+            self.assertEqual([m[0] for m in moved], ["client.perform", "session.focus_block", "open"], name)
+
+    def test_a_title_a_shell_set_is_not_waited_for(self):
+        # a shell function that runs claude: the title is the shell's, and Rex
+        # names the window "Claude Code ~/folder" (2026-12-30). 3 s went by
+        for owner, waits in (("zsh", False), ("-bash", False), ("claude", True), (None, True)):
+            with self.subTest(owner):
+                testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.3)
+                seen = SeenWindows(shows=["Claude Code ~/x - work", True], work=["pane a - work", True])
+                said, moved = self.went(seen, owners={"block:b": owner})
+                self.assertEqual((moved[0], seen.front), (("raise", "work"), "work"))
+                self.assertTrue(said.startswith(terms.WENT[1]), said)
+                asked = [c for c in seen.calls if c[0] == "block.method" and c[1]["method"] == "title"
+                         and c[1]["block_id"] == "block:b"]
+                self.assertEqual(len(asked) > 3, waits, len(asked))
+
+    def test_a_title_a_shell_set_is_proof_where_rex_shows_it(self):        # control
+        said, moved = self.went(SeenWindows(out=[self.B, True]), owners={"block:b": "zsh"})
+        self.assertEqual((said, [m[0] for m in moved]), ("focused /dev/ttys058", self.RAISED))
 
     def test_one_that_shows_only_the_notice_is_not_focused(self):
         # its own window was not found on another desktop either
@@ -998,6 +1069,18 @@ class TestARexWindowIsRaised(unittest.TestCase):
                 self.assertEqual((said, moved, seen.front),
                                  ("focused /dev/ttys058", ["session.focus_block", "open"], "out"))
 
+    def test_so_does_the_window_of_its_session(self):
+        for each, deadline in ((0.9, terms.JUMP_DEADLINE), (0.75, terms.JUMP_DEADLINE), (0.6, 5.0)):
+            with self.subTest(each):
+                seen = SeenWindows(shows=[self.B, True], main=["x - other", True], work=["pane a - work", True])
+                _said, moved, _took = self.slow(each, deadline, seen, windows=2)
+                self.assertEqual((moved, seen.front, seen.titles()[1]),
+                                 (list(TestAJumpToARexPane.MOVES), "work", ("work", self.B)))
+
+    def test_a_window_that_does_not_come_up_leaves_time_for_the_rest(self):
+        seen = SeenWindows(work=["pane a - work", True], stays=True)
+        self.assertEqual(self.slow(0.4, 5.0, seen, windows=2)[1], list(TestAJumpToARexPane.MOVES))
+
     def test_rex_once_asked_is_brought_to_the_front(self):
         # the look for its window used the time up: Rex is asked, and no longer
         # left behind another app
@@ -1033,7 +1116,7 @@ class TestARexWindowIsRaised(unittest.TestCase):
                      {"far": ["pane c - work", True]}):
             said, moved = self.went(SeenWindows(away=away))
             self.assertTrue(said.startswith(terms.WENT[1]), said)
-            self.assertNotIn("raise", [m[0] for m in moved])
+            self.none_after(moved)
 
     def test_a_slow_look_elsewhere_leaves_rex_its_time_to_answer(self):
         testkit.patch(self, engine.terms, "REX_PANE_WAIT", 0.3)
@@ -1074,7 +1157,7 @@ class TestARexWindowIsRaised(unittest.TestCase):
     def test_a_tab_that_hangs_leaves_time_too(self):
         self.slow_rex(0.05, hangs=["block:a"])
         said, moved = self.went(SeenWindows(away={"far": [self.B, True]}, slow=1.5))
-        self.assertEqual([m[0] for m in moved], ["client.perform", "session.focus_block", "open"])
+        self.assertEqual([m[0] for m in moved], self.ASKED + ["open"])
         self.assertTrue(said.startswith(terms.WENT[1]), said)
 
     def test_a_look_that_gets_no_answer_does_not_end_the_jump(self):
@@ -1179,7 +1262,7 @@ class TestARexWindowIsRaised(unittest.TestCase):
             with self.subTest(windows=len(windows)):
                 said, moved = self.went(SeenWindows(**windows), titles=dict(same))
                 self.assertTrue(said.startswith(terms.WENT[1]), said)
-                self.assertEqual([m[0] for m in moved], ["client.perform", "session.focus_block", "open"])
+                self.assertEqual([m[0] for m in moved], self.ASKED + ["open"])
 
     def test_two_tabs_of_one_name_are_not_looked_for_again(self):
         # nothing changes by waiting: the answer came 3 s later
@@ -1195,7 +1278,7 @@ class TestARexWindowIsRaised(unittest.TestCase):
         here = SeenWindows(main=["* Claude Code - work", True])
         said, moved = self.went(here, titles={"block:a": "\u2733 Claude Code", "block:b": "* Claude Code"})
         self.assertTrue(said.startswith(terms.WENT[1]), said)
-        self.assertEqual([m[0] for m in moved], ["client.perform", "session.focus_block", "open"])
+        self.assertEqual([m[0] for m in moved], self.ASKED + ["open"])
         for other in ("* Claude Codes", "+", ""):                                       # control
             said, moved = self.went(here, titles={"block:a": other, "block:b": "* Claude Code"})
             self.assertEqual((said, moved[1]), ("focused /dev/ttys058", ("raise", "main")), other)
@@ -1214,7 +1297,7 @@ class TestARexWindowIsRaised(unittest.TestCase):
                         said, moved = self.went(SeenWindows(**windows), titles={pane: trouble})
                         self.assertTrue(said.startswith(terms.WENT[1]), said)
                         self.assertEqual([m[0] for m in moved],
-                                         ["client.perform", "session.focus_block", "open"])
+                                         (self.ASKED if "out" in windows else self.ASKED[1:]) + ["open"])
 
     def test_nor_does_a_session_that_went_away(self):
         seen = SeenWindows(out=["pane q - quick-terminal", True])
@@ -1225,14 +1308,14 @@ class TestARexWindowIsRaised(unittest.TestCase):
             said = terms.focus(terms.REX, "ttys059", 5.0)
             self.assertNotIn("Rex could not", said)
             self.assertNotIn("did not answer", said)
-            self.assertNotIn("raise", [c[0] for c in calls])
+            self.none_after(calls)
             self.assertIn("client.perform", [c[0] for c in calls])
 
     def test_a_refusal_is_still_said_when_no_name_is_proven(self):
         said, moved = self.went(SeenWindows(out=[self.B, True]), titles={"block:a": self.TROUBLE[0]},
                                 fail={"client.perform": (1, "", "code=refused")})
         self.assertTrue(said.startswith("Rex refused"), said)
-        self.assertEqual([m[0] for m in moved], ["client.perform"])
+        self.assertEqual([m[0] for m in moved], ["raise", "client.perform"])
 
     def test_names_are_waited_for_together_and_once(self):
         # with a tab that hangs there is still time to show the session
@@ -1250,7 +1333,7 @@ class TestARexWindowIsRaised(unittest.TestCase):
         testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
         said, moved = self.went(SeenWindows(one=[self.B, True], two=[self.B, True]))
         self.assertTrue(said.startswith(terms.WENT[1]), said)
-        self.assertNotIn("raise", [m[0] for m in moved])
+        self.none_after(moved)
 
     def test_two_sessions_of_one_name_prove_none(self):
         testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
@@ -1258,7 +1341,7 @@ class TestARexWindowIsRaised(unittest.TestCase):
         seen = SeenWindows(out=["pane q - quick-terminal", True])
         calls = self.rex(windows=3, seen=seen, other="quick-terminal", titles={"block:twin": "pane q"})
         said = terms.focus(terms.REX, "ttys059", 5.0)
-        self.assertNotIn("raise", [c[0] for c in calls])
+        self.none_after(calls)
         self.assertFalse(said.startswith("focused"), said)
         calls = self.rex(windows=3, seen=seen, other="quick-terminal", titles={"block:twin": "else"})
         self.assertEqual(terms.focus(terms.REX, "ttys059", 5.0), "focused /dev/ttys059")     # control
@@ -1303,7 +1386,7 @@ class TestARexWindowIsRaised(unittest.TestCase):
     def test_a_name_that_only_begins_or_ends_like_it_is_another(self):
         testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
         said, moved = self.went(SeenWindows(a=["pane b - work 2", True], b=["a pane b - work", True]))
-        self.assertNotIn("raise", [m[0] for m in moved])
+        self.none_after(moved)
         self.assertTrue(said.startswith(terms.WENT[1]), said)
 
     def test_no_remote_control_is_needed_for_a_window_that_shows_it(self):
@@ -1330,20 +1413,20 @@ class TestARexWindowIsRaised(unittest.TestCase):
         testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
         said, moved = self.went(SeenWindows(one=["Node ~ - work", True], two=["Node ~ - work", True]),
                                 titles={"block:b": ""}, one_tab=True)
-        self.assertNotIn("raise", [m[0] for m in moved])
+        self.none_after(moved)
 
     def test_the_only_tab_of_each_of_two_sessions_of_one_name_proves_none(self):
         testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
         said, moved = self.went(SeenWindows(out=["Node ~ - work", True]), other="work", one_tab=True,
                                 titles={"block:b": "", "block:twin": ""})
-        self.assertNotIn("raise", [m[0] for m in moved])
+        self.none_after(moved)
 
     def test_a_session_whose_name_ends_like_it_is_another(self):
         # "x - my - work" is the tab x of "my - work", or "x - my" of "work"
         testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
         said, moved = self.went(SeenWindows(out=["Node ~ - my - work", True]), other="my - work",
                                 titles={"block:b": ""}, one_tab=True)
-        self.assertNotIn("raise", [m[0] for m in moved])
+        self.none_after(moved)
 
     def test_a_tab_without_a_name_among_others_is_not_proven(self):
         # the window that is left over may be the other tab's, under a newer title
@@ -1353,7 +1436,7 @@ class TestARexWindowIsRaised(unittest.TestCase):
             seen = SeenWindows(**windows)
             said, moved = self.went(seen, titles={"block:b": ""})
             self.assertTrue(said.startswith(terms.WENT[1]), said)
-            self.assertEqual([m[0] for m in moved], ["client.perform", "session.focus_block", "open"])
+            self.assertEqual([m[0] for m in moved], self.ASKED + ["open"])
             # nothing changes by waiting: it is asked once
             self.assertEqual([c[1].get("method") for c in seen.calls if c[0] == "block.method"].count("title"), 1)
 
@@ -1370,13 +1453,13 @@ class TestARexWindowIsRaised(unittest.TestCase):
             seen = SeenWindows(out=["x - my - terminal", True])
             calls = self.rex(windows=3, seen=seen, other=other, titles={"block:q": ""}, quick="my - terminal")
             terms.focus(terms.REX, "ttys059", 5.0)
-            self.assertEqual("raise" in [c[0] for c in calls], raised, other)
+            self.assertEqual("client.perform" not in [c[0] for c in calls], raised, other)
 
     def test_an_app_that_names_no_pane_is_not_matched(self):
         # a shell names nothing: " - work" is no name to look for
         testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
         said, moved = self.went(SeenWindows(out=[" - work", True]), titles={"block:b": ""})
-        self.assertNotIn("raise", [m[0] for m in moved])
+        self.none_after(moved)
         self.assertTrue(said.startswith(terms.WENT[1]), said)
 
     def test_what_macos_hands_over_is_given_back(self):
@@ -1425,11 +1508,11 @@ class TestAJumpToARexPane(unittest.TestCase):
 
     def rex(self, clients=None, fail=None, lands="block:b", pids=None, ps=None, binary=True,
             opens=0, nowhere=(), clock=None, others=(), windows=1, seen=None, titles=None, other=None,
-            one_tab=False, quick="quick-terminal", names=None):
+            one_tab=False, quick="quick-terminal", names=None, owners=None):
         """A Rex with sessions s1 (panes a, b in windows w1, w2) and the quick
         terminal's; `fail` maps a method - or (method, id) for one session or pane -
         to (exit code, stdout, stderr) or an exception. `names` maps a process to
-        the pane its environment names."""
+        the pane its environment names; `owners` a pane to the program that set its title."""
         calls, fail = [], fail or {}
         pids = pids or {"block:a": 501, "block:b": 502, "block:q": 504}
         blocks = {"session:s1": [("block:a", "window:w1"), ("block:b", "window:w2")],
@@ -1457,7 +1540,9 @@ class TestAJumpToARexPane(unittest.TestCase):
                 its = (titles or {}).get(args["block_id"], args["block_id"].replace("block:", "pane "))
                 if isinstance(its, BaseException):
                     raise its
-                return {"title": its.pop(0) if isinstance(its, list) else its}
+                owner = (owners or {}).get(args["block_id"], "claude")
+                return dict({"title": its.pop(0) if isinstance(its, list) else its},
+                            **({"owner": {"pid": 9, "name": owner}} if owner else {}))
             if method == "block.method":
                 pid = pids.get(args["block_id"])
                 return {"child": {"pid": pid} if pid else None}

@@ -1720,6 +1720,13 @@ def _doubt(table, pid, cmd, below=None):
 
 _SHELLS = {"bash", "zsh", "fish", "sh", "dash", "ksh", "mksh", "tcsh", "csh", "nu", "xonsh",
            "pwsh", "elvish", "yash", "osh", "ash", "rbash"}
+
+
+def is_shell(name):
+    """Is this the name of a shell? A login shell's begins with "-"."""
+    return name.removeprefix("-").rsplit("/", 1)[-1] in _SHELLS
+
+
 _SHELL_VALUE_OPTS = {"--rcfile", "--init-file", "-o", "+o", "-O", "+O", "--emulate"}
 # a program that serves a person a terminal, a notebook or an editor: whatever
 # runs under it may be theirs, shell or not

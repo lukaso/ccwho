@@ -1153,6 +1153,26 @@ class Rex(App):
             raise trouble[0]
         return found[0] if found else None
 
+    @staticmethod
+    def _of_session(windows, session, there):
+        """[(window, its pane's name)] of those in `there` that show a tab of
+        the session. The notice that it is open elsewhere has no terminal."""
+        ending = f" - {session.get('label')}"
+        return [(w, name[:-len(ending)]) for w, name in there
+                if name.endswith(ending) and windows.shows_a_terminal(w)]
+
+    def _come_up(self, windows, session, end):
+        """Bring up the window that has the session, whichever of its tabs it
+        shows: Rex shows a tab in the window that is in front, in place of what
+        is there, and from its quick terminal it showed none (2026-12-30)."""
+        end -= REX_AFTER_A_LOOK
+        shown = (self._of_session(windows, session, windows.titles())
+                 or self._of_session(windows, session, windows.elsewhere(end, self.quick_session)))
+        if shown:
+            window = shown[0][0]
+            windows.bring_up(window)
+            self._soon(end, lambda: windows.in_front(window) or None)
+
     def _window(self, windows, session, tab, block_id, end):
         """The window that shows `tab`, whose focused pane is `block_id`: None when
         there is none (yet), False when nothing proves which it is.
@@ -1163,28 +1183,31 @@ class Rex(App):
         does not say its name proves nothing, and stops no jump.
 
         A shell or top gives its pane no title, and Rex writes a name of its own
-        there: such a tab is found only as the one tab of its session.
+        there: such a tab is found only as the one tab of its session. It does
+        that too for a title set by a shell - a shell function that runs claude.
 
         One on another desktop is looked for when none here is it."""
         whole, end = end, min(end, time.monotonic() + REX_WINDOW_WAIT)  # for all of them together
 
-        def title(block, of=session["session_id"]):
+        def titled(block, of=session["session_id"]):
             try:
-                return self._call(end, "block.method", {"session_id": of, "block_id": block,
-                                                        "method": "title"}).get("title") or ""
+                return self._call(end, "block.method", {"session_id": of, "block_id": block, "method": "title"})
             except _RexSaid as ex:
                 if ex.gone:
-                    return ""
+                    return {}
                 raise
+
+        def title(*pane):
+            return titled(*pane).get("title") or ""
 
         def words(its):                 # without the mark Claude Code moves as it works
             return re.sub(r"^\W+", "", its) or its
 
         def of_session(there):
-            return [(w, name[:-len(ending)]) for w, name in there
-                    if name.endswith(ending) and windows.shows_a_terminal(w)]
+            return self._of_session(windows, session, there)
         try:
-            its, ending = title(block_id), f" - {session.get('label')}"
+            said, ending = titled(block_id), f" - {session.get('label')}"
+            its, setter = said.get("title") or "", (said.get("owner") or {}).get("name") or ""
             shown = of_session(windows.titles())
             if not shown:
                 shown = of_session(windows.elsewhere(whole, self.quick_session))
@@ -1205,7 +1228,7 @@ class Rex(App):
                     taken = pool.map(lambda other: words(title(*other)), [o for o in others if o[0]])
                     return False if len(named) > 1 or words(its) in taken else named[0]
             if others:
-                return None if its else False
+                return None if its and not procs.is_shell(setter) else False
             # "x - my - work": a tab of "work", or of "my - work"
             if any(ending.endswith(f" - {s.get('label')}") != (s.get("label") == session.get("label"))
                    or str(s.get("label")).endswith(ending) for s in sessions):
@@ -1268,7 +1291,9 @@ class Rex(App):
             asked = not window
             away = bool(window) and not windows.here(window)
             if asked:
-                # first what can be refused: then nothing has moved
+                if windows is not None:
+                    self._come_up(windows, session, end)
+                # then what can be refused: nothing else has moved
                 self._show(client, sid, tab, end)
             try:
                 self._call(end, "session.focus_block", {"session_id": sid, "block_id": block_id})

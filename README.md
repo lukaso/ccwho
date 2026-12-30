@@ -1253,6 +1253,11 @@ verb in the past or after "have" ("After your answer, I wrote the plan", "I have
 updated it", "I re-ran the gate"), and "after your answer on 03-04" in the middle of a
 sentence.
 
+A line that tells you to paste something here ("Then paste the whole output here.",
+"Paste it to me when it ends") asks you too, unless one of the lines above does. Such a
+request, after a command to run, sat in RUNNING (2026-12-30). Not counted: "do not
+paste it here", and a paste into some other place ("paste it back into the terminal").
+
 **A request for later stays an ask.** "When a reply comes in, tell me" waits for
 someone else, but ccwho shows it as ASKED YOU: park it with `z`. A rule for it was
 measured over 14 days and not used: of 17 such lines, 11 waited for you to do a step
@@ -1411,6 +1416,9 @@ its `--mcp-config` files, the project's `.mcp.json` and `.claude.json`. What a s
 starts is part of it: the Chrome that `chrome-devtools-mcp` runs is not work. A plugin's
 server is known by its name only. The `caffeinate -i -t N` that a claude runs as its own
 child to keep the Mac awake is not work either: it can outlive the turn.
+Nor is the file watcher a claude runs as its own child (`git fsmonitor--daemon run`, in a
+shell that stops it): it lives as long as the claude. The same command under a Bash
+command is work.
 
 STOPPED outranks busy, because a stopped session is the one that needs a human.
 

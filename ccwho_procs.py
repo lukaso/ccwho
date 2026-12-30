@@ -663,6 +663,20 @@ def keeps_awake(cmd):
     return bool(_KEEP_AWAKE.match(cmd or ""))
 
 
+# the git daemon every claude runs to watch the project's files, and the shell it
+# runs it in, which stops it when the claude ends (Claude Code's bash-edit-diff,
+# measured 2026-12-30): `/bin/sh -c exec 3<&0; "$@" & watcher=$!; ... sh /x/git
+# ... fsmonitor--daemon run`. A Bash command's shell is `zsh -c source ...`.
+_WATCHES_FILES = re.compile(r"^(?:/bin/sh -c exec 3<&0; .* sh )?(?:/\S*/)?git (?:-.* )?"
+                            r"fsmonitor--daemon run\Z", re.S)
+
+
+def watches_files(cmd):
+    """Is this the file watcher a claude runs as its own child, or a process of
+    it? As keeps_awake: under a command it is that command's work."""
+    return bool(_WATCHES_FILES.match(cmd or ""))
+
+
 # an exited child nobody reaped yet: ps shows its name in brackets when it has
 # only just exited, and `<defunct>` when it is left that way (macOS 27, review
 # 5 of the stuck-reader slice). By text, not state (the table has none): a live
@@ -891,7 +905,8 @@ def attribute(table, marks, ports, sessions, sessions_known=True, own=None, name
         p = {"pid": pid, "ppid": ppid, "start": start, "command": safe_command(cmd),
              "command_full": redact_command(cmd),
              "ports": list((ports or {}).get(pid, [])), "orphan": ppid == 1,
-             "helper": is_helper(cmd) or (ppid in session_pids and keeps_awake(cmd)),
+             "helper": (is_helper(cmd) or (ppid in session_pids and keeps_awake(cmd))
+                        or _own_watcher(table, pid, session_pids)),
              "harness": harness,
              "session": sid, "marked": marked}
         if _is_app(cmd):
@@ -916,6 +931,17 @@ def attribute(table, marks, ports, sessions, sessions_known=True, own=None, name
         else:
             out["left_behind"].append(p)
     return out
+
+
+def _own_watcher(table, pid, session_pids):
+    """Is `pid` in a file watcher that a claude itself runs - each process from
+    it up to the claude is one of the watcher's?"""
+    for p in [pid] + list(_ancestors(table, pid)):
+        if p in session_pids:
+            return p != pid
+        if p not in table or not watches_files(table[p][2]):
+            return False
+    return False
 
 
 def is_helper(command):

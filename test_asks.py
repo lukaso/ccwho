@@ -1265,6 +1265,69 @@ class TestTheBookOnDisk(AskBook):
         self.assertEqual(set(os.listdir(self.dir)) - before, {"asks.json"})
 
 
+class TestARequestToPasteItHereIsAnAsk(unittest.TestCase):
+    """A session gave the person a command to run and said "Then paste the whole
+    output here", with three paragraphs after it. The row said running
+    (2026-12-30)."""
+
+    REPORTED = (
+        "Step A worked.\n\n**Step B: look at the server.** Paste this in the shell:\n\n"
+        "```\nuname -r\n```\n\nType `exit` when it is done.\n\n"
+        "**Then paste the whole output here.** I will compare it with the next run.\n\n"
+        "After that come the two steps that stop the loop.\n\n"
+        "The change we are testing corrects that.")
+    ASK = "Then paste the whole output here. I will compare it with the next run."
+
+    def test_the_message_that_was_reported(self):
+        self.assertEqual(ccwho.ask_line(self.REPORTED), self.ASK)
+
+    def test_its_row_asks_while_work_runs(self):
+        tail = [human("go"), said(self.REPORTED), END]
+        row = ccwho.build_row({"sessionId": "a", "status": "idle", "pid": 1}, "", tail,
+                              None, work=3)
+        self.assertEqual((row["attention"], row["ask"]), ("asks", self.ASK))
+
+    def test_other_requests(self):
+        for line in ("Paste its output to me when it ends.", "Paste the output back to me.",
+                     "Open Terminal, run this, and paste the whole output here:",
+                     "When it stops, paste the output here.",
+                     "If it prints nothing, stop and paste that to me.",
+                     "- Please paste it here.", "1. Paste both here, with the name above each.",
+                     "Drop it in the inbox or paste it here.",
+                     # the code review of 2026-12-30
+                     "After you paste it in the shell, paste the output here.",
+                     "Paste the contents of config.json here.",
+                     "Run it, copy-paste the output here.",
+                     "Copy and paste the output here."):
+            with self.subTest(line):
+                self.assertEqual(ccwho.ask_line(line + "\n\nThe rest is done."), line)
+
+    def test_what_asks_for_no_paste(self):                              # control
+        for line in ("Do not paste the token here.", "Don't paste it here.",
+                     "The page is open, so don't paste the token here.",
+                     "Never paste it to me.", "I ran it and paste the result here:",
+                     "We copy the text, and then we paste it here.",
+                     "The message to paste is here.", "After you paste it, toggle Wi-Fi.",
+                     "If it shows a code, paste it back into the terminal.",
+                     "Paste this in the shell.", "Paste the title. The text is here.",
+                     # the code review of 2026-12-30
+                     "Paste this in the shell, and I will wait here.",
+                     "Paste this in the shell and I will wait here.",
+                     "Paste this in the shell, the result shows here.",
+                     "Paste the line back to the file.", "Paste the block back on line 40.",
+                     "Paste the key and go back to the browser.",
+                     "Do not copy-paste it here.", "Paste the command from here.",
+                     'The button says "Paste it here."', "> Paste it here.",
+                     "| Paste it here |", "It shows `paste it here`.",
+                     "```\nPaste it here.\n```"):
+            with self.subTest(line):
+                self.assertEqual(ccwho.ask_line(line + "\n\nThe rest is done."), "")
+
+    def test_a_question_mark_goes_first(self):                          # control
+        self.assertEqual(ccwho.ask_line("Is it A?\n\nPaste the output here.\n\nDone."),
+                         "Is it A?")
+
+
 class TestAListWaitingForYourReplyIsAnAsk(unittest.TestCase):
     """A session listed five questions as recommendations, with no question mark,
     and its last line was a step it would take "after your reply". The row said

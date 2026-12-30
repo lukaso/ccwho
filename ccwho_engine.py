@@ -732,14 +732,46 @@ def _after_your_reply(spoken):
     return False
 
 
+# "Then paste the whole output here", after a command for you to run. Measured
+# 2026-12-30 over 27,021 ended turns: 50 such sentences in turns with no ask, and
+# nearly all were requests to the person. "Paste it back into the terminal" is not
+# one: nothing comes back to the session.
+_PASTE = re.compile(r"(?<!\w)(?:copy[- ])?paste(?!\w)")
+# what ends the clause after it: not the dot of a file name ("config.json")
+_PASTE_END = re.compile(r"[,;:!?…—–→]|\.(?!\S)|\s-\s")
+_PASTE_TO = re.compile(r"(?<!\w)(?:(?<!from )here|to me)(?!\w)")
+_PASTE_LEAD = {"please", "just", "also", "then", "now", "next", "first", "instead", "either",
+               "otherwise"}
+_NOT_YOU = re.compile(r"\b(?:i|we|they|he|she)\b")
+# a new subject after it: "paste this in the shell and I will wait here"
+_PASTE_THEN = re.compile(r"\b(?:and|then|so|while) (?:i|we|they|he|she|it)\b")
+
+
+def _paste_asked(spoken):
+    """Does this lower-case line tell you to paste something here? "Paste" starts
+    its clause, or an "and" joins it to one with no other subject; and the same
+    clause says "here" or "to me"."""
+    for s in _SENTENCE_GAP.split(spoken):
+        for m in _PASTE.finditer(s):
+            to = _PASTE_TO.search(_PASTE_END.split(s[m.end():])[0])
+            if not to or _PASTE_THEN.search(to.string[:to.start()]):
+                continue
+            clause = _CLAUSE_END.split(s[:m.start()])[-1]
+            words = [w for w in re.findall(r"[\w'’]+", clause)
+                     if w not in _PASTE_LEAD and not w.isdigit()]
+            if not words or (words[-1] in _ASK_LEAD and not _NOT_YOU.search(clause)):
+                return True
+    return False
+
+
 def _reply_awaited(text):
     """The last line that says how to answer them all ("one reply answers all"),
     else the last that says what comes after your reply ("After your reply I
-    will:"), or "". Skipped as in _question_above: code, quotes, a blockquote,
-    a table."""
+    will:"), else the last that tells you to paste something here, or "". Skipped
+    as in _question_above: code, quotes, a blockquote, a table."""
     lines = [ln.strip() for ln in _FENCED.sub("", text or "").splitlines() if ln.strip()]
     lines = [ln for ln in lines if not ln.startswith((">", "|"))]
-    for says in (_ANSWER_ALL.search, _after_your_reply):
+    for says in (_ANSWER_ALL.search, _after_your_reply, _paste_asked):
         for line in reversed(lines):
             spoken = _QUOTED.sub(_quoted_word, _plain(_INLINE_CODE.sub(" code ", line)))
             if says(spoken.lower()):
@@ -1782,8 +1814,9 @@ def work_descendants(ps_output, pid, servers=()):
     An MCP server is a direct child of the claude - by its name, or by a command
     line in `servers` (mcp_server_commands) - and what it starts is its own: the
     Chrome that chrome-devtools-mcp runs is not work (measured 2026-11-23), nor
-    is the claude's own keep-awake `caffeinate -i -t N`. The same command under
-    a Bash command's shell is work.
+    is the claude's own keep-awake `caffeinate -i -t N`, nor its own file watcher
+    (`git fsmonitor--daemon run`). The same command under a Bash command's shell
+    is work.
     """
     if not pid:
         return 0
@@ -1806,8 +1839,10 @@ def work_descendants(ps_output, pid, servers=()):
             # "mcp" (cd .../ccwho-mcp-not-work && make): never a server by name
             # (review 1)
             # nor is the claude's own keep-awake work: it can outlive the turn
-            # (measured 2026-11-24)
-            if parent == int(pid) and (line in known or procs.keeps_awake(cmd) or (
+            # (measured 2026-11-24); nor its own file watcher, which lives as long
+            # as it does (measured 2026-12-30)
+            if parent == int(pid) and (line in known or procs.keeps_awake(cmd)
+                                       or procs.watches_files(cmd) or (
                     _INFRA.search(cmd) and line.split(" ", 1)[0] not in _SHELLS)):
                 continue
             stack.append(cpid)

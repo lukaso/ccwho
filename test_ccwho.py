@@ -1997,6 +1997,37 @@ class TestWorkDescendants(unittest.TestCase):
                         " 932   931 caffeinate -i -t 300"])
         self.assertEqual(ccwho.work_descendants(ps, 930), 2)
 
+    # Claude Code watches the project's files with a git daemon of its own, which
+    # lives as long as the claude: 7 idle sessions showed running, one of them
+    # with a step for the person to do (measured 2026-12-30)
+    WATCH = ("/bin/sh -c exec 3<&0; \"$@\" & watcher=$!; (read -r _ <&3; kill 0) & "
+             "stopper=$!; wait $watcher; kill $stopper sh ")
+    GIT = ("/opt/homebrew/bin/git -c core.alternateRefsCommand=f() { git --git-dir=\"$1\" "
+           "for-each-ref; }; f -c core.fsmonitor= fsmonitor--daemon run")
+
+    def test_the_file_watcher_of_the_claude_is_not_work(self):
+        ps = "\n".join(["  PID  PPID COMMAND", " 940     1 claude",
+                        " 941   940 " + self.WATCH + self.GIT,
+                        " 942   941 " + self.GIT,
+                        " 943   941 " + self.WATCH + self.GIT])
+        self.assertEqual(ccwho.work_descendants(ps, 940), 0)
+        # control: what runs beside it still counts
+        self.assertEqual(ccwho.work_descendants(ps + "\n 944   940 make", 940), 1)
+
+    def test_a_file_watcher_a_command_runs_is_work(self):
+        # control: the same line under a Bash command's shell
+        ps = "\n".join(["  PID  PPID COMMAND", " 950     1 claude",
+                        " 951   950 /bin/zsh -c source /Users/me/.claude/shell-snapshots/x",
+                        " 952   951 " + self.GIT])
+        self.assertEqual(ccwho.work_descendants(ps, 950), 2)
+
+    def test_a_command_that_names_the_file_watcher_is_work(self):    # control
+        for line in ("/bin/zsh -c eval 'git fsmonitor--daemon run' < /dev/null && pwd -P",
+                     "/bin/zsh -c grep fsmonitor--daemon run", "grep -r fsmonitor--daemon run",
+                     "git fsmonitor--daemon status", "git log --grep fsmonitor--daemon run x"):
+            with self.subTest(line=line):
+                self.assertEqual(self._one(line, ()), 1)
+
 
 class TestMcpServerCommands(unittest.TestCase):
     """The command lines of the stdio MCP servers a claude starts: from its

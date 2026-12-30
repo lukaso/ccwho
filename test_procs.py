@@ -1203,6 +1203,16 @@ class TestAttributeByTree(unittest.TestCase):
         self.assertEqual(helper, {11: True, 12: False, 13: False, 14: False})
         self.assertEqual(procs.row_summary(w["sessions"][LIVE_SID])["procs"], 3)
 
+    def test_the_claudes_own_file_watcher_is_a_helper(self):
+        # measured 2026-12-30: a shell, the git daemon and the shell that stops it
+        git = "/opt/homebrew/bin/git -c core.fsmonitor= fsmonitor--daemon run"
+        shell = '/bin/sh -c exec 3<&0; "$@" & watcher=$!; wait $watcher sh ' + git
+        w = self.attribute([proc(10, cmd="claude"), proc(11, ppid=10, cmd=shell),
+                            proc(12, ppid=11, cmd=git), proc(13, ppid=11, cmd=shell),
+                            proc(14, ppid=10, cmd=self.TOOL), proc(15, ppid=14, cmd=git)])
+        helper = {p["pid"]: p["helper"] for p in w["sessions"][LIVE_SID]}
+        self.assertEqual(helper, {11: True, 12: True, 13: True, 14: False, 15: False})
+
 
 class TestStdinReader(unittest.TestCase):
     """A program that reads its standard input because the command gives it no

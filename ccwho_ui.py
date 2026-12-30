@@ -3544,7 +3544,19 @@ class CcwhoUi(App):
         if (isinstance(event, events.MouseDown) and not event.is_forwarded
                 and self.second_press(event)):
             return
+        if (isinstance(event, events.MouseDown) and not event.is_forwarded
+                and self.on_a_gone_row(event)):
+            self.screen.suppress_click()    # nor is its release a click on the row pressed before
+            return
         await super().on_event(event)
+
+    def on_a_gone_row(self, event):
+        """Whether this press is on a row that a scan took away and the screen
+        still shows: it goes at the next paint. Textual asks the parent of what
+        is under a press for its place, and that row has none: the error ended
+        the list (Textual 8.2.8, 2026-12-30)."""
+        under, _at = self.screen.get_widget_and_offset_at(event.x, event.y)
+        return under is not None and under is not self.screen and under.parent is None
 
     def second_press(self, event):
         """Whether this press of the mouse is the second of two at one place -

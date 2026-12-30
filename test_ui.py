@@ -250,6 +250,76 @@ class UiTest(unittest.IsolatedAsyncioTestCase):
         await pilot.pause()
 
 
+class TestAPressOnARowThatIsGone(UiTest):
+    """A scan takes a row away, and until the screen is painted again its text is
+    still where it was. A press there ended the list: Textual asked the parent of
+    that text for its place, and it had none (Textual 8.2.8, 2026-12-30)."""
+
+    def texts(self, app, count):
+        """Where the text of `count` widgets is, as Textual finds it for a press."""
+        found = {}
+        for y in range(app.size.height):
+            for x in range(app.size.width):
+                widget, offset = app.screen.get_widget_and_offset_at(x, y)
+                if offset is not None and isinstance(widget, ui.Row):
+                    found.setdefault(widget, (x, y))
+        self.assertGreaterEqual(len(found), count)
+        return list(found.items())[:count]
+
+    def take_away(self, widget):
+        """As Textual does it: the parent goes first, the screen changes later."""
+        parent = widget.parent
+        widget._detach()
+        return parent
+
+    def mouse(self, app, kind, at, button=1):
+        app.post_message(kind(None, *at, 0, 0, button, False, False, False,
+                              screen_x=at[0], screen_y=at[1]))
+
+    async def test_a_press_on_it_does_not_end_the_list(self):
+        app = self.app()
+        async with app.run_test(size=(120, 30)) as pilot:
+            await self.settled(pilot)
+            [(widget, at)] = self.texts(app, 1)
+            parent = self.take_away(widget)
+            self.click_at(app, *at)
+            await self.settled(pilot)
+            widget._attach(parent)              # the app's own end asks for it
+            self.assertIsNone(app._exception)
+            self.assertTrue(app.is_running)
+
+    async def test_its_release_is_no_click_on_the_row_you_clicked_before(self):
+        # Textual keeps what the last press was on: the next row, moved up there
+        # by the paint, was clicked by a release alone (review)
+        app = self.app()
+        async with app.run_test(size=(120, 30)) as pilot:
+            await self.settled(pilot)
+            (gone, at), (row, there) = self.texts(app, 2)
+            made, real = [], ui.events.Click.from_event
+            with mock.patch.object(ui.events.Click, "from_event",
+                                   lambda widget, *a, **kw: made.append(widget) or real(widget, *a, **kw)):
+                self.click_at(app, *there)
+                await pilot.pause()
+                self.assertEqual(made, [row])                   # control: a click is one
+                parent = self.take_away(gone)
+                self.mouse(app, ui.events.MouseDown, at)
+                self.mouse(app, ui.events.MouseUp, there)
+                await self.settled(pilot)
+                gone._attach(parent)
+                self.assertEqual(made, [row])
+
+    async def test_a_press_on_a_row_that_is_there_starts_a_selection(self):   # control
+        app = self.app()
+        async with app.run_test(size=(120, 30)) as pilot:
+            await self.settled(pilot)
+            (_first, start), (_widget, at) = self.texts(app, 2)
+            self.mouse(app, ui.events.MouseDown, start)
+            await pilot.pause()
+            self.mouse(app, ui.events.MouseMove, at)
+            await self.settled(pilot)
+            self.assertTrue(app.screen.selections)
+
+
 class TestTheList(UiTest):
     async def test_the_panel_is_kept_in_front_from_the_start(self):
         # the hotkey panel loses the focus iTerm2 gives it - see ccwho_panel;

@@ -978,7 +978,7 @@ def _back(book):
     before = [{key: value for key, value in w.items() if key != "back" or value not in shows}
               for w in book["before"]]
     for w in before:
-        number = next((n for n, its in shows.items() if its == _shows(w)), None)
+        number = next((n for n in sorted(shows, key=lambda n: n != first) if shows[n] == _shows(w)), None)
         if number is not None:
             w["back"] = number
     if first in shows and not any(w.get("back") == first for w in before):

@@ -370,6 +370,17 @@ class TestTheListNotesRexsWindows(RexCase):
         self.note(after=terms.REX_WINDOW_GONE + 1)
         self.assertEqual([w[0] for w in self.noted()], ["s:work"])
 
+    def test_a_locked_screen_changes_nothing(self):
+        # each window is "Rex" then, and has no number (2026-12-31)
+        self.rex.opens("s:home", "t:3")
+        self.rex.opens("s:work", "t:1")
+        self.note()
+        was = self.noted()
+        with mock.patch.multiple(self.rex, titles=lambda: [(1, "Rex"), (2, "Rex")], number=lambda _w: None):
+            self.note()
+            self.note(after=terms.REX_WINDOW_GONE * 2)
+        self.assertEqual(self.noted(), was)
+
     def test_what_cannot_be_read_changes_nothing(self):
         self.rex.opens("s:work", "t:1")
         self.note()
@@ -643,6 +654,25 @@ class TestRexsWindowsAreOpenAgain(RexCase):
                 self.assertEqual(len(self.rex.windows), before)
                 if noted:                       # else nobody knows which of them it was
                     self.assertEqual({w[1] for w in self.rex.shown()}, was - {"t:2"} | {"t:9"})
+
+    def test_a_second_window_on_the_same_tab_costs_none_of_them(self):
+        for noted in (True, False):
+            for front in (0, 1):
+                with self.subTest(noted=noted, front=front):
+                    self.rex.restarts(boot=f"of {noted} {front}")
+                    with contextlib.suppress(OSError):
+                        os.unlink(self.file)
+                    self.three()
+                    self.rex.restarts(boot=f"after {noted} {front}")
+                    self.rex.opens("s:home", "t:3", self.A)
+                    if noted:
+                        self.note()
+                    self.rex.opens("s:home", "t:3", self.B)
+                    self.rex.bring_up(101 + front)
+                    if noted:
+                        self.note()
+                    self.assertEqual(self.back(), (2, ""))
+                    self.assertEqual({w[1] for w in self.rex.shown()}, {"t:1", "t:2", "t:3"})
 
     def test_another_window_that_you_open_costs_none_of_them(self):
         self.three()

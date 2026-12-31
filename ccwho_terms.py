@@ -1333,8 +1333,8 @@ class Rex(App):
     def _window(self, windows, session, tab, block_id, end, told=None):
         """The window that shows `tab`, whose focused pane is `block_id`: None when
         there is none (yet), False when nothing proves which it is. Of two that show
-        it, the one used last. `told` is given what Rex said on the way: the pane's
-        title, and its sessions.
+        it, the one used last. `told` is given what Rex says on the way: the pane's
+        title, when a window is named after it, and the sessions.
 
         Rex names a window after that pane and the session. One that only says
         that the tab is open in another window has the same name, and no
@@ -1365,7 +1365,7 @@ class Rex(App):
             said, ending = titled(block_id), f" - {session.get('label')}"
             its, setter = said.get("title") or "", (said.get("owner") or {}).get("name") or ""
             told = {} if told is None else told
-            told["title"] = its
+            told["title"] = self._names_a_window(said)
             shown = of_session(windows.titles())
             if not shown:
                 shown = of_session(windows.elsewhere(whole, self.quick_session))
@@ -1439,19 +1439,46 @@ class Rex(App):
                 raise
             return front == {block_id}
 
-    def _shown_in(self, windows, session, tab, end):
+    @staticmethod
+    def _names_a_window(said):
+        """A pane's title, or "" when a shell set it: Rex names that window itself, so
+        two tabs can have that title, and no window says which it is."""
+        return "" if procs.is_shell((said.get("owner") or {}).get("name") or "") else said.get("title") or ""
+
+    def _learn(self, session, told, end):
+        """What `told` still lacks: a slow Mac ended the look before Rex said it, and
+        without it the window noted for the tab is not known, or not used."""
+        def ask(method, args=None):
+            return self._call(min(end, time.monotonic() + REX_PANE_WAIT), method, args)
+        with contextlib.suppress(_RexSaid, subprocess.TimeoutExpired):
+            if "title" not in told and told.get("pane"):
+                told["title"] = self._names_a_window(ask("block.method", {
+                    "session_id": session["session_id"], "block_id": told["pane"], "method": "title"}))
+        with contextlib.suppress(_RexSaid, subprocess.TimeoutExpired):
+            if "sessions" not in told:
+                told["sessions"] = ask("session.list").get("sessions") or []
+
+    def _look(self, session, tab, told, end):
+        """The panes that have the focus. `told` is given the tab that is in front in
+        the session, and the pane that is in front in `tab`."""
+        view = self._call(end, "session.view", {"session_id": session["session_id"]})
+        told["active"] = view.get("active_window_id")
+        told["pane"] = next((w.get("focused_block_id") for w in view.get("windows") or []
+                             if w.get("window_id") == tab), None)
+        return self._focused(view, tab)
+
+    def _shown_in(self, windows, session, tab, end, told):
         """(the window that shows the tab now, by the pane it has in front; the
-        panes that have the focus; what Rex said on the way). Read twice: Claude
-        Code changes the mark before its title as it works."""
-        window, told = None, {}
+        panes that have the focus). Read twice: Claude Code changes the mark before
+        its title as it works. `told` keeps what Rex said also when time runs out."""
+        window = None
         for _again in range(2):
-            view = self._call(end, "session.view", {"session_id": session["session_id"]})
-            now = next((w.get("focused_block_id") for w in view.get("windows") or []
-                        if w.get("window_id") == tab), None)
+            before = self._look(session, tab, told, end)
+            now = told["pane"]
             window = self._window(windows, session, tab, now, end, told) if now else None
             if window is not None:
                 break
-        return window, self._focused(view, tab), dict(told, active=view.get("active_window_id"))
+        return window, before
 
     def jump(self, device, deadline):
         hint = (f"{WENT[1]}{device} - not in front? Look in Rex's main window, and click"
@@ -1480,17 +1507,19 @@ class Rex(App):
             if windows is not None:
                 _note_tabs(app, self._names(windows))       # one of them may change now
                 with contextlib.suppress(subprocess.TimeoutExpired):
-                    window, before, told = self._shown_in(windows, session, tab, end)
+                    window, before = self._shown_in(windows, session, tab, end, told)
             end = max(end, time.monotonic() + REX_FINISH)
             if windows is not None:
                 windows.end = end
             if before is None:
-                before = self._focused(self._call(end, "session.view", {"session_id": sid}), tab)
+                before = self._look(session, tab, told, end)
             asked = not window
             away = bool(window) and not windows.here(window)
             if asked:
                 if windows is not None:
                     noted, last = _tabs_noted(app), None
+                    if noted:
+                        self._learn(session, told, end)
                     # the window was named after the pane you were in, not the one you go to
                     if told.get("title"):
                         name = _unmarked(f"{told['title']} - {session.get('label')}")

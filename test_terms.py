@@ -1522,6 +1522,35 @@ class TestARexWindowIsRaised(unittest.TestCase):
                 self.assertLessEqual(took, 15 + engine.terms.REX_AWAY_WAIT)      # the look there is one more step
         self.assertEqual(there, [True] * 3)
 
+    def test_a_noted_window_is_used_when_each_call_is_slow(self):
+        # the look for the tab ran out of time, and what it had learned was lost: the
+        # window in front took the tab, and kept it
+        for each, deadline in ([(e, terms.JUMP_DEADLINE) for e in (0.6, 0.75, 0.85, 0.9, 1.05)]
+                               + [(e, 5.0) for e in (0.55, 0.65, 0.75, 0.9)]):
+            with self.subTest(each=each, deadline=deadline):
+                self.notes(SeenWindows(small=[self.B, True], big=["pane c - work", True]))
+                seen = SeenWindows(shows=[self.B, True], **self.TWO)
+                _said, moved, took = self.slow(each, deadline, seen, windows=2, keep=True, other_tab=True)
+                self.assertEqual((seen.front, moved), ("small", list(TestAJumpToARexPane.MOVES)))
+                self.assertLessEqual(took, 15)
+
+    def test_two_tabs_with_one_title_a_shell_set_keep_a_window_each(self):
+        # Rex names their windows itself: the title is no name to note one by
+        kw = {"titles": {"block:a": "claude", "block:b": "claude"},
+              "owners": {"block:a": "zsh", "block:b": "zsh"}}
+        testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
+        self.notes()
+
+        def goes(tty, front):
+            its = {"big": ["pane c - work", True], "small": ["pane d - work", True]}
+            seen = SeenWindows(shows=["Claude Code ~/x - work", True], **{front: its[front], **its})
+            self.went(seen, tty=tty, other_tab=tty == "ttys058", **kw)     # the other one was in front before
+            return seen.front
+        self.assertEqual([goes("ttys057", "big"), goes("ttys058", "small"), goes("ttys057", "small"),
+                          goes("ttys058", "big")], ["big", "small", "big", "small"])
+        with open(engine.terms.tabs_path()) as f:
+            self.assertNotIn("claude - work", json.load(f)["tabs"])
+
     def test_a_jump_counts_more_than_an_older_look(self):
         # seen in one window, and a jump put it in the other since: no list was open
         self.notes(SeenWindows(small=[self.B, True], big=["pane c - work", True]))

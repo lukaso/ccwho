@@ -1,7 +1,7 @@
 """Codex threads in the list (Phase 3, the owner's D16, 2026-09-29): each open
 thread is a row under CODEX, last - its name, folder, where it runs, its ports.
-Enter says where it runs (there is no window ccwho can bring forward); the
-detail shows what it is and its processes; `x` offers "kill its processes"
+Enter goes to the terminal that shows it, or says where it runs (VS Code and the
+ChatGPT app: no window ccwho can bring forward); the detail shows what it is and its processes; `x` offers "kill its processes"
 (the usual box) and never a stop. The fake collector's world only."""
 import unittest
 
@@ -103,6 +103,55 @@ class TestTheCodexRows(UiTest):
             self.assertIn("open it there", app.status)
             # named as Enter on a Claude row names it: "went to aaaa  ✳ Title (claude)"
             self.assertIn(f"{T[-4:]}  fix the navbar (codex)", app.status)
+
+    IN_REX = dict(originator="codex-tui", tty="ttys030", terminal="rex", windowed=True)
+
+    async def enter(self, adapter, **kw):
+        """Enter on the thread, as `kw` says it is. The app, after it."""
+        procs = dict(PROCS, codex_threads=[dict(PROCS["codex_threads"][0], **kw)])
+        app = self.app(collector=CodexCollector(procs=procs), adapter=adapter)
+        async with app.run_test(size=(160, 40)) as pilot:
+            await pilot.pause()
+            app.selected = T
+            app.restore_selection()
+            await pilot.pause()
+            await pilot.press("enter")
+            for _ in range(50):
+                await pilot.pause(0.02)
+                if not app.acting:
+                    break
+        return app
+
+    async def test_enter_goes_to_the_terminal_that_shows_it(self):
+        # owner, 2026-12-31: a click on a Codex row did not bring it to the front
+        class Keeps(FakeAdapter):
+            def focus(self, row, deadline=5.0):
+                rows.append((row["tty"], row["terminal"]))
+                return super().focus(row, deadline)
+        rows, adapter = [], Keeps("focused s030")
+        app = await self.enter(adapter, **self.IN_REX)
+        self.assertEqual((adapter.asked, rows), ([T], [("ttys030", "rex")]))
+        self.assertIn(f"went to {T[-4:]}  fix the navbar (codex)", app.status)
+        self.assertEqual(app.acting, "")
+
+    async def test_and_a_jump_that_failed_says_why(self):
+        adapter = FakeAdapter("Rex did not answer")
+        app = await self.enter(adapter, turn="done", ask="", ts=42, mtime=1.0, **self.IN_REX)
+        self.assertIn("Rex did not answer", app.status)
+        self.assertEqual([r["attention"] for r in app.fleet.rows if r["sessionId"] == T],
+                         ["review"], "you did not see it")
+
+    async def test_a_finished_one_you_went_to_is_looked_at(self):
+        adapter = FakeAdapter("focused s030")
+        app = await self.enter(adapter, turn="done", ask="", ts=42, mtime=1.0, **self.IN_REX)
+        self.assertEqual([r["attention"] for r in app.fleet.rows if r["sessionId"] == T],
+                         ["stopped"])
+
+    async def test_a_terminal_with_no_window_is_not_gone_to(self):
+        adapter = FakeAdapter()
+        app = await self.enter(adapter, **dict(self.IN_REX, windowed=False, terminal=""))
+        self.assertEqual(adapter.asked, [])
+        self.assertIn("it runs in the codex CLI (s030) - open it there", app.status)
 
     async def test_enter_on_a_long_title_keeps_its_codex_word(self):
         long = dict(PROCS, codex_threads=[dict(PROCS["codex_threads"][0],
@@ -420,6 +469,32 @@ class TestParkACodexThread(ParkTest):
             self.assertIn("open it there", app.status)
             self.assertEqual((adapter.asked, self.unparks, self.marks), ([], [], []))
             self.assertEqual(self.state(app, T), ["parked"])
+
+    async def test_going_to_its_terminal_ends_the_park(self):
+        adapter = FakeAdapter("focused s030")
+        app = self.app(adapter=adapter, collector=self.fleet(
+            asks(park={"ts": 42, "note": "later"}, tty="ttys030", terminal="rex", windowed=True)))
+        async with app.run_test(size=(140, 30)) as pilot:
+            await pilot.pause()
+            await self.select(app, pilot, T)
+            self.assertEqual(self.state(app, T), ["parked"])                 # control
+            await pilot.press("enter")
+            for _ in range(50):
+                await pilot.pause(0.02)
+                if self.unparks:
+                    break
+            self.assertEqual(self.unparks, [T])
+            self.assertEqual(self.state(app, T), ["asks"])
+
+    async def test_and_the_park_box_says_so(self):
+        app = self.app(collector=self.fleet(
+            asks(tty="ttys030", terminal="rex", windowed=True)))
+        async with app.run_test(size=(140, 30)) as pilot:
+            await pilot.pause()
+            await self.select(app, pilot, T)
+            await pilot.press("z")
+            await pilot.pause()
+            self.assertIn("until it writes a new turn or you go to it", self.box_text(app))
 
     async def test_a_new_turn_ends_it(self):
         app = self.app(collector=self.fleet(asks()))

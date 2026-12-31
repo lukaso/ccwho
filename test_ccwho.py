@@ -6156,6 +6156,33 @@ class TestCollectCarriesTheCodexThreads(MachinelessCollect):
         finally:
             ccwho.agents_json = real
 
+    def scan(self, cmd, tty="ttys050", lsof=None):
+        """collect() with a codex (`cmd`, pid 402) in a Terminal.app tab, ttys050."""
+        ccwho.ps_snapshot = lambda: ps(*TAB, (402, 401, cmd))
+        ccwho.tty_snapshot = lambda: procs(*TAB_PROCS, (402, tty, ME, "codex"))
+        ccwho.ps_table = lambda: {402: ("Tue Sep 22 13:45:15 2026", "codex")}
+        real = ccwho._lsof
+        self.addCleanup(setattr, ccwho, "_lsof", real)
+        ccwho._lsof = lambda args, env=None: lsof
+        thread = dict(self.T, originator="codex-tui", source="vscode", mtime=4e9)
+        return self.collect([thread])[1]["codex_threads"][0]
+
+    def test_the_terminal_that_shows_one_is_on_it(self):
+        t = self.scan(f"/opt/bin/codex resume {self.T['thread']}")
+        self.assertEqual((t.get("tty"), t.get("terminal"), t.get("windowed")),
+                         ("ttys050", "terminal", True))
+
+    def test_and_the_only_codex_in_its_folder_shows_it(self):
+        t = self.scan("/opt/bin/codex", lsof="p402\nfcwd\nn/x\n")
+        self.assertEqual((t.get("tty"), t.get("windowed")), ("ttys050", True))
+        t = self.scan("/opt/bin/codex", lsof="p402\nfcwd\nn/other\n")             # control
+        self.assertEqual((t.get("tty"), t.get("windowed")), ("", None))
+
+    def test_a_terminal_no_app_shows_is_no_window(self):
+        t = self.scan(f"/opt/bin/codex resume {self.T['thread']}", tty="ttys099")
+        self.assertEqual((t.get("tty"), t.get("terminal"), t.get("windowed")),
+                         ("ttys099", "", False))
+
     def test_they_are_in_the_fleet_and_not_in_the_rows(self):
         rows, fleet = self.collect([dict(self.T)])
         self.assertEqual([t["thread"] for t in fleet["codex_threads"]], [self.T["thread"]])

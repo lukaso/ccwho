@@ -2777,12 +2777,13 @@ class CcwhoUi(App):
         # a Codex row's own short id (its random end); a Claude session's prefix
         short = row.get("short") or engine.brief.short_id(row.get("sessionId", ""))
         title = "  ".join(t for t in (short, engine.session_handle(row)) if t)
-        # Enter on a Codex row goes nowhere: only a new turn ends its park. A
-        # session's ask stands over a peer's or a task's turn, and so does its
+        # Enter on a Codex row in an app goes nowhere: only a new turn ends its
+        # park, and one in a terminal a new turn or going to it. A session's ask stands over a peer's or a task's turn, and so does its
         # park (issue #54)
-        until = ("it writes a new turn" if row.get("kind") == "codex"
+        codex = row.get("kind") == "codex"
+        until = ("it writes a new turn" if codex and not engine.codex_goes(row)
                  else "it asks you something new or you go to it"
-                 if row.get("attention") == "asks"
+                 if row.get("attention") == "asks" and not codex
                  else "it writes a new turn or you go to it")
         self.push_screen(ParkBox(title, until),
                          callback=lambda note, row=row: self.parked_with(row, note))
@@ -3250,6 +3251,9 @@ class CcwhoUi(App):
         row = self.selected_row()
         if not row:
             return
+        if row.get("kind") == "codex" and engine.codex_goes(row):
+            self.going(row)         # a terminal shows it: a jump as any other
+            return
         if row.get("kind") == "codex":
             # it lives in its app: nothing here can bring that forward - but
             # you have seen its finished turn
@@ -3279,11 +3283,7 @@ class CcwhoUi(App):
             self.reopening_ended(row, self.jumps)
             self.set_timer(AFTER_A_JUMP, self.look_again)
             return
-        # Name it the way you picked it. "going to cda2..." is not something
-        # you can check against the window that comes forward; the title is.
-        name = (row.get("tab_title") or row.get("title") or row.get("name") or "")
-        self.status = (f"going to {engine.brief.short_id(row.get('sessionId', ''))}"
-                       f" {engine.truncate(name, 40)}...")
+        self.say_going(row)
         action, value = engine.resolve_open(row.get("sessionId", ""),
                                             self.fleet.rows, [],
                                             source_ok=self.fleet.source_ok)
@@ -3314,6 +3314,24 @@ class CcwhoUi(App):
                 self.going_to(row)
                 self.looked_at(row, row.get("ts"))
             return
+        self.going(row)
+
+    def say_going(self, row):
+        """Name it the way you picked it. "going to cda2..." is not something
+        you can check against the window that comes forward; the title is."""
+        self.status = f"going to {self.called(row, ' ')}..."
+
+    def called(self, row, sep="  "):
+        """A row in a jump's words: its short id - a Codex row's own, its random
+        end - and its title, cut."""
+        short = row.get("short") or engine.brief.short_id(row.get("sessionId", ""))
+        name = row.get("tab_title") or row.get("title") or row.get("name") or ""
+        cut = engine.cut_codex_title if row.get("kind") == "codex" else engine.truncate
+        return f"{short}{sep}{cut(name, 40)}"
+
+    def going(self, row):
+        """The jump itself, to a row a window shows."""
+        self.say_going(row)
         self.mark_acting(row.get("sessionId", ""))
         self.paint_header(self.groups())
         self.going_to(row)
@@ -3453,14 +3471,9 @@ class CcwhoUi(App):
         passes through as it is, because that is the part worth reading.
         """
         if row is not None and text.startswith("focused"):
-            name = (row.get("tab_title") or row.get("title")
-                    or row.get("name") or "")
-            text = (f"went to {engine.brief.short_id(row.get('sessionId', ''))}"
-                    f"  {engine.truncate(name, 40)}")
+            text = f"went to {self.called(row)}"
         elif row is not None and text.startswith(engine.terms.WENT[1]):
-            text = (f"{engine.terms.WENT[1]}{engine.brief.short_id(row.get('sessionId', ''))}"
-                    f"  {engine.truncate(row.get('tab_title') or row.get('title') or row.get('name') or '', 40)}"
-                    + text[text.find(" - "):])
+            text = f"{engine.terms.WENT[1]}{self.called(row)}{text[text.find(' - '):]}"
         elif row is not None and text == f"reopened {row.get('sessionId', '')}":
             # what `ccwho open` says, with the whole id: the row's short id and title
             text = (f"reopened {engine.brief.short_id(row.get('sessionId', ''))}"

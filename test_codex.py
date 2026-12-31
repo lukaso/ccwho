@@ -1,8 +1,8 @@
 """Codex threads as rows (Phase 3; the owner's D15-D17, 2026-09-29). A thread is
 open when a process holds its lock file, $CODEX_HOME/thread-writer-locks/
 <thread id>.lock, open: that process is its host (the ChatGPT app, a VS Code
-window, the codex CLI). Measured: no shared daemon runs, each host serves its
-own threads, and an idle thread keeps its lock - so "open", never "busy".
+window, the codex CLI). Measured: each host serves its own threads (since codex
+0.180.0 a shared daemon serves those typed in a terminal), and an idle thread keeps its lock - so "open", never "busy".
 Nothing here reads the machine: a fake CODEX_HOME and fake lsof text."""
 import json
 import os
@@ -426,6 +426,179 @@ class TestCollectReadsTheThreads(unittest.TestCase):
             self.assertIsNone(e.read_codex_threads({}, cache={}))    # not known, not a crash
         finally:
             e.codex_threads = real
+
+
+CODEX = "/opt/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex"
+
+
+class TestATerminalsCodexNamesItsThread(unittest.TestCase):
+    """codex_tui: does this command draw Codex in a terminal, and which thread
+    does it name? None: no; "": yes, and it names none."""
+
+    def test_resume_names_the_thread(self):
+        for args in (f"resume {A}", f"resume --all {A}", f"-m gpt-5 resume {A}",
+                     f"resume -m gpt-5 -c a=b {A} go on", f"--search resume {A}"):
+            with self.subTest(args):
+                self.assertEqual(procs.codex_tui(f"{CODEX} {args}"), A)
+        self.assertEqual(procs.codex_tui(f"codex resume {A.upper()}"), A)
+
+    def test_a_codex_that_names_no_thread(self):
+        for args in ("", " resume", " resume --last", " -m gpt-5", " fix the navbar",
+                     f" fork {A}", f" explain {A}", f" explain resume {A}",
+                     f" resume webshop {A}", " agents"):
+            with self.subTest(args):
+                self.assertEqual(procs.codex_tui(CODEX + args), "")
+
+    def test_what_draws_no_thread(self):
+        for cmd in (f"{CODEX} exec resume {A}", f"{CODEX} e hi", f"{CODEX} app-server --listen unix://",
+                    f"{CODEX} -c a=b app-server", f"{CODEX} mcp list", f"{CODEX} review",
+                    f"vim codex resume {A}", f"claude resume {A}", "", None):
+            with self.subTest(cmd):
+                self.assertIsNone(procs.codex_tui(cmd))
+
+
+class TestTheTerminalThatShowsAThread(unittest.TestCase):
+    """A thread typed in a terminal is served by a daemon with no terminal
+    (measured, codex 0.180.0: `codex app-server` holds the lock): the terminal is
+    that of the codex drawing it (owner, 2026-12-31: a click on it went nowhere)."""
+
+    TUI = {"thread": A, "cwd": "/x/shop", "host_pid": 90, "originator": "codex-tui",
+           "source": "vscode", "mtime": 2000.0}
+
+    def ttys(self, threads, commands, ttys, shown=(), folders=None, began=None):
+        self.asked = []
+
+        def look(pids):
+            self.asked.append(sorted(pids))
+            return folders
+        return engine.codex_ttys(threads, commands, ttys, shown=shown, folders=look,
+                                 began=(began or {}).get)
+
+    def test_the_codex_whose_command_names_it(self):
+        got = self.ttys([self.TUI, dict(self.TUI, thread=B)],
+                        {90: f"{CODEX} app-server", 7: f"{CODEX} resume {A}", 8: "vim"},
+                        {7: "ttys030", 8: "ttys031"})
+        self.assertEqual(got, {A: "ttys030"})
+
+    def test_a_thread_of_an_app_resumed_in_a_terminal_too(self):
+        got = self.ttys([dict(self.TUI, originator="Codex Desktop")],
+                        {7: f"{CODEX} resume {A}"}, {7: "ttys030"})
+        self.assertEqual(got, {A: "ttys030"})
+
+    def test_a_named_thread_needs_no_folder_read(self):
+        self.ttys([self.TUI], {7: f"{CODEX} resume {A}"}, {7: "ttys030"})
+        self.assertEqual(self.asked, [])
+
+    def test_two_terminals_on_one_thread_the_one_with_a_window(self):
+        cmds = {7: f"{CODEX} resume {A}", 8: f"{CODEX} resume {A}"}
+        for window in ("ttys030", "ttys031"):
+            with self.subTest(window):
+                self.assertEqual(self.ttys([self.TUI], cmds, {7: "ttys030", 8: "ttys031"},
+                                           shown={window}), {A: window})
+
+    def test_the_codex_that_holds_the_lock_itself(self):
+        # an older codex serves its own thread: the holder has the terminal
+        host = dict(self.TUI, host_pid=7, originator="codex_cli_rs", source="cli")
+        self.assertEqual(self.ttys([host], {7: CODEX}, {7: "ttys030"}), {A: "ttys030"})
+
+    def test_a_server_started_by_hand_in_a_terminal_draws_nothing(self):
+        host = dict(self.TUI, host_pid=7)
+        self.assertEqual(self.ttys([host], {7: f"{CODEX} app-server"}, {7: "ttys030"}), {})
+
+    def test_the_only_codex_in_its_folder(self):
+        got = self.ttys([self.TUI], {7: CODEX, 8: CODEX}, {7: "ttys030", 8: "ttys031"},
+                        folders={7: "/x/shop", 8: "/x/other"}, began={7: 1000.0, 8: 1000.0})
+        self.assertEqual(got, {A: "ttys030"})
+        self.assertEqual(self.asked, [[7, 8]])
+
+    def test_a_codex_that_left_the_thread_its_command_names(self):
+        # /new in a resumed codex: that thread is not open, and the new one is
+        got = self.ttys([self.TUI], {7: f"{CODEX} resume {B}"}, {7: "ttys030"},
+                        folders={7: "/x/shop"}, began={7: 1000.0})
+        self.assertEqual(got, {A: "ttys030"})
+
+    def test_what_is_not_sure_is_no_terminal(self):
+        # never the wrong window: each of these could be another thread's
+        one, two = {7: CODEX}, {7: CODEX, 8: CODEX}
+        t1, t2 = {7: "ttys030"}, {7: "ttys030", 8: "ttys031"}
+        here, both = {7: "/x/shop"}, {7: "/x/shop", 8: "/x/shop"}
+        old = {7: 1000.0, 8: 1000.0}
+        for why, args, kw in (
+                ("two codexes in it", ([self.TUI], two, t2), dict(folders=both, began=old)),
+                ("two threads in it", ([self.TUI, dict(self.TUI, thread=B)], one, t1),
+                 dict(folders=here, began=old)),
+                ("an app's thread", ([dict(self.TUI, originator="Codex Desktop")], one, t1),
+                 dict(folders=here, began=old)),
+                ("it wrote nothing since that codex began", ([self.TUI], one, t1),
+                 dict(folders=here, began={7: 3000.0})),
+                ("when it began is not known", ([self.TUI], one, t1), dict(folders=here)),
+                ("its folder is not known", ([self.TUI], one, t1), dict(folders=None, began=old)),
+                ("the thread has no folder", ([dict(self.TUI, cwd="")], one, t1),
+                 # an empty path resolves to ccwho's own folder
+                 dict(folders={7: os.path.realpath("")}, began=old)),
+                ("that codex shows another", ([self.TUI, dict(self.TUI, thread=B, cwd="/x/shop")],
+                                              {7: f"{CODEX} resume {B}"}, t1),
+                 dict(folders=here, began=old))):
+            with self.subTest(why):
+                self.assertNotIn(A, self.ttys(*args, **kw))
+        self.assertEqual(self.ttys([self.TUI], one, t1, folders=here, began=old),
+                         {A: "ttys030"})                                  # control
+
+    def test_a_programs_thread_has_none(self):
+        prog = dict(self.TUI, source="exec", originator="codex_exec", host_pid=7)
+        self.assertEqual(self.ttys([prog], {7: f"{CODEX} resume {A}"}, {7: "ttys030"},
+                                   folders={7: "/x/shop"}, began={7: 1000.0}), {})
+
+
+class TestARowWithATerminal(unittest.TestCase):
+    NOW = 5000.0
+
+    def row(self, **kw):
+        t = dict({"thread": A, "name": "fix the navbar", "cwd": "/x/shop", "host_pid": 90,
+                  "originator": "codex-tui", "source": "vscode", "turn": "done", "ask": "",
+                  "ts": 42, "mtime": 4940.0, "procs": 0, "ports": [], "pids": [],
+                  "tty": "ttys030", "terminal": "rex", "windowed": True}, **kw)
+        return engine.codex_rows({"codex_threads": [t]}, now=self.NOW)[0]
+
+    def test_the_row_carries_what_a_jump_needs(self):
+        r = self.row()
+        self.assertEqual((r["tty"], r["terminal"], r["windowed"]), ("ttys030", "rex", True))
+        r = self.row(tty="", terminal="", windowed=None)
+        self.assertEqual((r["tty"], r["terminal"], r["windowed"]), ("", "", None))
+
+    def test_it_runs_in_the_codex_cli(self):
+        # Codex writes source "vscode" for a thread its terminal program made
+        self.assertEqual(self.row()["where"], "the codex CLI")
+        self.assertEqual(self.row(tty="", windowed=None)["where"], "the codex CLI")
+        self.assertEqual(self.row(originator="Codex Desktop")["where"], "the codex CLI")
+        self.assertEqual(self.row(originator="Codex Desktop", tty="", windowed=None)["where"],
+                         "VS Code")                                       # control
+
+    def test_can_you_go_there(self):
+        self.assertTrue(engine.codex_goes(self.row()))
+        self.assertTrue(engine.codex_goes(self.row(windowed=None)))   # not known: a jump tries
+        self.assertFalse(engine.codex_goes(self.row(windowed=False)))
+        self.assertFalse(engine.codex_goes(self.row(tty="", windowed=None)))
+
+    def test_the_line_shows_its_terminal_as_a_claude_rows(self):
+        line = lambda r: engine.ui_row_lines(r, 120)[0]
+        self.assertIn("\u00b7 s030", line(self.row()))
+        self.assertNotIn("the codex CLI", line(self.row()))
+        self.assertIn("the codex CLI", line(self.row(windowed=False)))
+        self.assertNotIn("s030", line(self.row(windowed=False)))
+
+    def test_the_brief_says_enter_goes_there(self):
+        said = lambda r: "\n".join(l for l, _, _ in engine.codex_detail_parts(r, {}, 200))
+        self.assertIn("Codex: it runs in the codex CLI (s030) - Enter goes there", said(self.row()))
+        self.assertNotIn("cannot bring it forward", said(self.row()))
+        self.assertIn("cannot bring it forward", said(self.row(windowed=False)))    # control
+
+    def test_where_to_end_it_names_the_terminal(self):
+        self.assertEqual(engine.codex_there(self.row(), "end"),
+                         "it runs in the codex CLI (s030) - end it there")
+
+    def test_the_record_has_its_terminal(self):
+        self.assertEqual(engine.codex_record(self.row())["tty"], "ttys030")
 
 
 class TestACodexThreadIsARow(unittest.TestCase):

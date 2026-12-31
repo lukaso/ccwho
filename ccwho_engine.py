@@ -2923,6 +2923,58 @@ def codex_turn(path, cache=None):
     return out
 
 
+def codex_folders(pids, cache=None):
+    """{pid: its working folder} of these codex processes, or None when lsof
+    could not say. Kept per pid: codex stays in the folder it was started in."""
+    cache = {} if cache is None else cache
+    kept = cache.get("_codex_folders") or {}
+    if set(pids) - set(kept):
+        text = _lsof(["-nP", "-a", "-d", "cwd", "-p", ",".join(str(p) for p in sorted(pids)),
+                      "-Fpn"], env=dict(os.environ, LC_ALL="en_US.UTF-8"))
+        if text is None:
+            return None
+        kept = procs.parse_lsof_cwds(text)
+    cache["_codex_folders"] = {p: kept[p] for p in pids if p in kept}
+    return cache["_codex_folders"]
+
+
+def codex_ttys(threads, commands, ttys, shown=(), folders=codex_folders, began=None):
+    """{thread id: the tty of the terminal that shows it}. The process that
+    holds a thread's lock may be a daemon with no terminal (measured, codex
+    0.180.0), so the terminal is found by the codex that draws in it:
+    1. the holder itself, when it draws (an older codex serves its own thread);
+    2. a codex whose command names the thread (`codex resume <id>`);
+    3. for a thread typed in a terminal, the only codex left in its folder, when
+       no other such thread is left there and it wrote since that codex began.
+    Anything less sure is no terminal: never the wrong window. `commands`:
+    pid -> command; `ttys`: pid -> tty; `shown`: the ttys with a window;
+    `folders(pids)`: codex_folders; `began(pid)`: its start, in epoch seconds."""
+    draws = {pid: procs.codex_tui(commands.get(pid)) for pid in ttys}
+    draws = {pid: named for pid, named in draws.items() if named is not None}
+    out, left = {}, []
+    for t in threads or []:
+        if t.get("source") == "exec":
+            continue                    # a program's: nothing draws it
+        on = [ttys[pid] for pid, named in sorted(draws.items())
+              if pid == t.get("host_pid") or named == t["thread"]]
+        if on:
+            out[t["thread"]] = next((tty for tty in on if terms.short_tty_full(tty) in shown),
+                                    on[0])
+        elif t.get("cwd") and (t.get("originator") == "codex-tui" or t.get("source") == "cli"):
+            left.append(t)
+    free = [pid for pid in draws if ttys[pid] not in out.values()]
+    if not (left and free):
+        return out
+    where = folders(free) or {}
+    for t in left:
+        same = [u for u in left if u["cwd"] == t["cwd"]]
+        here = [pid for pid in free if where.get(pid) == os.path.realpath(t["cwd"])]
+        start = began(here[0]) if began and len(here) == 1 else None
+        if len(same) == 1 and start is not None and (t.get("mtime") or 0) >= start:
+            out[t["thread"]] = ttys[here[0]]
+    return out
+
+
 def codex_attention(t, now):
     """A Codex thread's row state: asks / review / stopped / busy / waiting -
     or program: `codex exec` is started by a program, as `claude -p` (D22)."""
@@ -2942,8 +2994,12 @@ def codex_attention(t, now):
 
 
 def codex_where(thread):
-    """Where a Codex thread was typed, in words: its `source`, else its host."""
+    """Where a Codex thread was typed, in words: its `source`, else its host -
+    or the codex CLI, when a terminal shows it. A thread the terminal program
+    made can say source "vscode" (measured, 0.166.0): its originator tells."""
     source = thread.get("source") or ""
+    if source != "exec" and (thread.get("tty") or thread.get("originator") == "codex-tui"):
+        source = "cli"
     named = {"vscode": "VS Code", "cli": "the codex CLI", "exec": "codex exec"}.get(source)
     if named:
         return named
@@ -2952,13 +3008,24 @@ def codex_where(thread):
 
 def codex_there(row, verb):
     """Where a Codex row's thread runs, and that you `verb` ("open", "end") it
-    there - ccwho can do neither. A `codex exec` thread is a program's (D22):
-    there is nothing to open, and it ends when that program does."""
+    there - or that Enter goes there (codex_goes). A `codex exec` thread is a
+    program's (D22): there is nothing to open, and it ends when that program does."""
     where = row.get("where") or "Codex"
+    if row.get("tty"):
+        where += f" ({short_tty(row['tty'])})"
     if row.get("attention") == "program":
         return f"a program runs it ({where}) - " + (
             "nothing to open" if verb == "open" else "it ends when that program does")
+    if verb == "open" and codex_goes(row):
+        return f"it runs in {where} - Enter goes there"
     return f"it runs in {where} - {verb} it there"
+
+
+def codex_goes(row):
+    """Can Enter go to this Codex row's thread? Yes when a terminal shows it -
+    also when it is not known if that has a window: the jump finds out. A thread
+    in VS Code or the ChatGPT app has no tty: ccwho cannot bring those forward."""
+    return bool(row.get("tty")) and row.get("windowed") is not False
 
 
 def _tilde(path):
@@ -3046,6 +3113,9 @@ def codex_rows(fleet, now=None):
                     "named": bool(named),
                     "since": since(t.get("mtime"), now=now),
                     "where": codex_where(t), "folder": clean(folder), "cwd": cwd,
+                    # the terminal that shows it (codex_ttys), as a Claude row's
+                    "tty": t.get("tty") or "", "terminal": t.get("terminal") or "",
+                    "windowed": t.get("windowed"),
                     "mtime": t.get("mtime"),
                     "host_pid": t.get("host_pid"), "procs": t.get("procs") or 0,
                     "ports": t.get("ports"), "pids": list(t.get("pids") or [])})
@@ -3077,7 +3147,7 @@ def codex_detail_parts(row, fleet, width=80):
            (one(f"thread {row.get('sessionId') or '?'}"), row.get("sessionId") or None,
             "session_id"),
            (one(f"Codex: {codex_there(row, 'open')}"
-                + ("" if row.get("attention") == "program"
+                + ("" if row.get("attention") == "program" or codex_goes(row)
                    else "; ccwho cannot bring it forward")), None, None), ("", None, None)]
     mine = [p for p in fleet.get("codex") or []
             if p.get("session") == row.get("sessionId") and not p.get("helper")]
@@ -4940,7 +5010,15 @@ def collect(cache=None, status=None, session_apps=True, samples=STACK_PER_SCAN):
                                  "nameSource": x.get("nameSource"), "kind": x.get("kind")}
                                 for x in sessions if x.get("sessionId") in parked]
     # Codex threads open now (Phase 3, D15): their own list, never session rows
-    fleet["codex_threads"] = codex_fleet(read_codex_threads(cache=cache), att,
+    threads = read_codex_threads(cache=cache)
+    where = codex_ttys(threads, commands, ttys, shown=shown,
+                       folders=lambda pids: codex_folders(pids, cache=cache),
+                       began=lambda pid: _started(starts.get(pid)))
+    for t in threads or []:
+        tty = where.get(t["thread"], "")
+        t.update(tty=tty, terminal=app_of_tty.get(terms.short_tty_full(tty), "") if tty else "",
+                 windowed=windowed(tty, shown, blind=blind) if tty else None)
+    fleet["codex_threads"] = codex_fleet(threads, att,
                                          ports_ok=ports is not None, reviewed=reviewed,
                                          parks=parks)
     return rows, fleet
@@ -5279,8 +5357,9 @@ def ui_row_cells(row, width=100, tag=""):
         tail = f" · ended {row.get('since') or '?'} ago"
     elif row.get("kind") == "codex":
         # a Claude row's shape (the owner's D21): its age, then where it runs -
-        # its app in place of a tty, never "no window"
-        tail = f" · {row.get('since') or '?'} · {_printable(row.get('where') or 'Codex')}"
+        # its tty, when Enter goes there, else its app - never "no window"
+        at = short_tty(row["tty"]) if codex_goes(row) else _printable(row.get("where") or "Codex")
+        tail = f" · {row.get('since') or '?'} · {at}"
     elif row.get("kind") == "background" and row.get("windowed") is False:
         # not "no window", which reads as broken: this is a session you can
         # open, with `claude attach`

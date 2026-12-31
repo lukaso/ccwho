@@ -438,6 +438,17 @@ def parse_lsof_locks(text, lock_dir):
     return out
 
 
+def parse_lsof_cwds(text):
+    """{pid: its working folder} from `lsof -a -d cwd -Fpn`."""
+    out, pid = {}, None
+    for line in (text or "").splitlines():
+        if line.startswith("p") and line[1:].isdigit():
+            pid = int(line[1:])
+        elif line.startswith("n") and pid is not None:
+            out[pid] = line[1:]
+    return out
+
+
 def parse_lsof_listen(text):
     """pid -> sorted listening TCP ports, from `lsof -nP -iTCP -sTCP:LISTEN -Fpn`."""
     out, pid = {}, None
@@ -1209,6 +1220,47 @@ def codex_reads_stdin(cmd):
         else:
             return word not in _CODEX_EXEC_SUBCOMMANDS     # the prompt's first word
     return verb is not None                     # no prompt: it is read from stdin
+
+
+# the subcommands of codex (0.180) that draw no thread in their terminal
+_CODEX_NO_TUI = {"exec", "e", "review", "login", "logout", "mcp", "plugin", "app-server",
+                 "remote-control", "app", "completion", "update", "doctor", "sandbox", "debug",
+                 "queue", "archive", "delete", "migrate-rollouts", "migrate-nfs-db",
+                 "unarchive", "exec-server", "features", "help"}
+
+
+def codex_tui(cmd):
+    """Does `cmd` run the codex executable that draws a thread in its terminal?
+    None: no. Else the thread it names, `codex resume <thread id>` - or "" when
+    it names none: a new thread, the picker, a session's name, a fork (its new
+    thread has another id). Not the npm wrapper: codex itself is its child, on
+    the same terminal. An id in a prompt names nothing."""
+    toks = (cmd or "").split()
+    if not toks:
+        return None
+    prog, used = _program(toks)
+    if prog.rsplit("/", 1)[-1] != "codex":
+        return None
+    rest, i, resume = toks[used:], 0, False
+    while i < len(rest):
+        word = rest[i]
+        i += 1
+        if word.startswith("-"):
+            name = word.split("=", 1)[0]
+            if name in _CODEX_VALUE_FLAGS:
+                i += "=" not in word
+            elif name in _CODEX_LIST_FLAGS:
+                while "=" not in word and i < len(rest) and not rest[i].startswith("-"):
+                    i += 1
+        elif resume:
+            return word.lower() if _UUID.fullmatch(word.lower()) else ""
+        elif word in _CODEX_NO_TUI:
+            return None
+        elif word != "resume":
+            return ""
+        else:
+            resume = True
+    return ""
 
 
 # what codex writes to stderr right before it reads its stdin (codex-rs

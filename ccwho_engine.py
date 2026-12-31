@@ -2923,32 +2923,54 @@ def codex_turn(path, cache=None):
     return out
 
 
-def codex_folders(pids, cache=None):
-    """{pid: its working folder} of these codex processes, or None when lsof
-    could not say. Kept per pid: codex stays in the folder it was started in."""
+def codex_folders(began, cache=None):
+    """{pid: its working folder} of these codex processes (`began`: pid -> its
+    start, as ps says it) - without those lsof cannot read. Kept per process:
+    codex stays in the folder it was started in. A failed lsof is not kept."""
     cache = {} if cache is None else cache
     kept = cache.get("_codex_folders") or {}
-    if set(pids) - set(kept):
-        text = _lsof(["-nP", "-a", "-d", "cwd", "-p", ",".join(str(p) for p in sorted(pids)),
+    want = sorted(began.items())
+    if any(p not in kept for p in want):
+        text = _lsof(["-nP", "-a", "-d", "cwd", "-p", ",".join(str(pid) for pid in sorted(began)),
                       "-Fpn"], env=dict(os.environ, LC_ALL="en_US.UTF-8"))
         if text is None:
-            return None
-        kept = procs.parse_lsof_cwds(text)
-    cache["_codex_folders"] = {p: kept[p] for p in pids if p in kept}
-    return cache["_codex_folders"]
+            return {}
+        read = procs.parse_lsof_cwds(text)
+        kept = {(pid, start): read.get(pid) for pid, start in want}
+    cache["_codex_folders"] = {p: kept[p] for p in want}
+    return {pid: kept[pid, start] for pid, start in want if kept[pid, start]}
 
 
-def codex_ttys(threads, commands, ttys, shown=(), folders=codex_folders, began=None):
+def _made(thread):
+    """When a thread was made, in epoch seconds: a UUIDv7 starts with its time
+    in ms. None when the id is no such."""
+    try:
+        return int(thread.replace("-", "")[:12], 16) / 1000
+    except ValueError:
+        return None
+
+
+def _real(path):
+    """`path` resolved, or None when no path can be named so."""
+    try:
+        return os.path.realpath(path)
+    except (OSError, ValueError):
+        return None
+
+
+def codex_ttys(threads, commands, ttys, shown=(), folders=lambda pids: {},
+               began=lambda pid: None):
     """{thread id: the tty of the terminal that shows it}. The process that
     holds a thread's lock may be a daemon with no terminal (measured, codex
     0.180.0), so the terminal is found by the codex that draws in it:
     1. the holder itself, when it draws (an older codex serves its own thread);
     2. a codex whose command names the thread (`codex resume <id>`);
-    3. for a thread typed in a terminal, the only codex left in its folder, when
-       no other such thread is left there and it wrote since that codex began.
+    3. for a thread typed in a terminal, the only codex left in its folder that
+       began before the thread was made - when no other such thread is left
+       there, and no codex is left that can show a thread of any folder.
     Anything less sure is no terminal: never the wrong window. `commands`:
     pid -> command; `ttys`: pid -> tty; `shown`: the ttys with a window;
-    `folders(pids)`: codex_folders; `began(pid)`: its start, in epoch seconds."""
+    `folders(pids)`: pid -> its folder; `began(pid)`: its start, in epoch seconds."""
     draws = {pid: procs.codex_tui(commands.get(pid)) for pid in ttys}
     draws = {pid: named for pid, named in draws.items() if named is not None}
     out, left = {}, []
@@ -2963,14 +2985,17 @@ def codex_ttys(threads, commands, ttys, shown=(), folders=codex_folders, began=N
         elif t.get("cwd") and (t.get("originator") == "codex-tui" or t.get("source") == "cli"):
             left.append(t)
     free = [pid for pid in draws if ttys[pid] not in out.values()]
-    if not (left and free):
+    if not (left and free) or not all(procs.codex_stays(commands[pid]) for pid in free):
         return out
     where = folders(free) or {}
     for t in left:
         same = [u for u in left if u["cwd"] == t["cwd"]]
-        here = [pid for pid in free if where.get(pid) == os.path.realpath(t["cwd"])]
-        start = began(here[0]) if began and len(here) == 1 else None
-        if len(same) == 1 and start is not None and (t.get("mtime") or 0) >= start:
+        cwd = _real(t["cwd"])
+        here = [pid for pid in free if cwd and where.get(pid) == cwd]
+        if len(same) != 1 or len(here) != 1:
+            continue
+        start, made = began(here[0]), _made(t["thread"])
+        if start is not None and made is not None and made >= start:
             out[t["thread"]] = ttys[here[0]]
     return out
 
@@ -5011,9 +5036,13 @@ def collect(cache=None, status=None, session_apps=True, samples=STACK_PER_SCAN):
                                 for x in sessions if x.get("sessionId") in parked]
     # Codex threads open now (Phase 3, D15): their own list, never session rows
     threads = read_codex_threads(cache=cache)
-    where = codex_ttys(threads, commands, ttys, shown=shown,
-                       folders=lambda pids: codex_folders(pids, cache=cache),
-                       began=lambda pid: _started(starts.get(pid)))
+    try:
+        where = codex_ttys(threads, commands, ttys, shown=shown,
+                           folders=lambda pids: codex_folders(
+                               {pid: starts.get(pid, "") for pid in pids}, cache),
+                           began=lambda pid: _started(starts.get(pid)))
+    except Exception:               # a second source: its failure never fails the scan
+        where = {}
     for t in threads or []:
         tty = where.get(t["thread"], "")
         t.update(tty=tty, terminal=app_of_tty.get(terms.short_tty_full(tty), "") if tty else "",

@@ -449,6 +449,16 @@ class TestATerminalsCodexNamesItsThread(unittest.TestCase):
             with self.subTest(args):
                 self.assertEqual(procs.codex_tui(CODEX + args), "")
 
+    def test_a_codex_that_stays_in_its_folder(self):
+        # its threads are of the folder it was started in: no -C, no other thread
+        for args in ("", " fix the navbar", " -m gpt-5", " -- resume"):
+            with self.subTest(args):
+                self.assertTrue(procs.codex_stays(CODEX + args))
+        for args in (" -C /x", " --cd /x", " --cd=/x hi", " -m gpt-5 -C /x", " fix it -C /x", " -C/x", " resume", " agents",
+                     " -m gpt-5 resume", f" resume {A}", " fork --last", " --remote ws://x", " exec hi"):
+            with self.subTest(args):
+                self.assertFalse(procs.codex_stays(CODEX + args))
+
     def test_what_draws_no_thread(self):
         for cmd in (f"{CODEX} exec resume {A}", f"{CODEX} e hi", f"{CODEX} app-server --listen unix://",
                     f"{CODEX} -c a=b app-server", f"{CODEX} mcp list", f"{CODEX} review",
@@ -463,7 +473,11 @@ class TestTheTerminalThatShowsAThread(unittest.TestCase):
     that of the codex drawing it (owner, 2026-12-31: a click on it went nowhere)."""
 
     TUI = {"thread": A, "cwd": "/x/shop", "host_pid": 90, "originator": "codex-tui",
-           "source": "vscode", "mtime": 2000.0}
+           "source": "vscode"}
+
+    # when A was made: a UUIDv7 starts with its time in ms
+    MADE = int(A.replace("-", "")[:12], 16) / 1000
+    BEFORE, AFTER = MADE - 60, MADE + 60
 
     def ttys(self, threads, commands, ttys, shown=(), folders=None, began=None):
         self.asked = []
@@ -507,47 +521,114 @@ class TestTheTerminalThatShowsAThread(unittest.TestCase):
 
     def test_the_only_codex_in_its_folder(self):
         got = self.ttys([self.TUI], {7: CODEX, 8: CODEX}, {7: "ttys030", 8: "ttys031"},
-                        folders={7: "/x/shop", 8: "/x/other"}, began={7: 1000.0, 8: 1000.0})
+                        folders={7: "/x/shop", 8: "/x/other"},
+                        began={7: self.BEFORE, 8: self.BEFORE})
         self.assertEqual(got, {A: "ttys030"})
         self.assertEqual(self.asked, [[7, 8]])
 
-    def test_a_codex_that_left_the_thread_its_command_names(self):
-        # /new in a resumed codex: that thread is not open, and the new one is
-        got = self.ttys([self.TUI], {7: f"{CODEX} resume {B}"}, {7: "ttys030"},
-                        folders={7: "/x/shop"}, began={7: 1000.0})
-        self.assertEqual(got, {A: "ttys030"})
+    def test_a_resumed_thread_and_a_new_one_in_a_folder(self):
+        got = self.ttys([self.TUI, dict(self.TUI, thread=B)],
+                        {7: CODEX, 8: f"{CODEX} resume {B}"}, {7: "ttys030", 8: "ttys031"},
+                        folders={7: "/x/shop", 8: "/x/shop"},
+                        began={7: self.BEFORE, 8: self.BEFORE})
+        self.assertEqual(got, {A: "ttys030", B: "ttys031"})
+        self.assertEqual(self.asked, [[7]])
+
+    def test_a_codex_that_can_show_another_folders_thread_makes_it_not_sure(self):
+        # review: A is drawn by pid 7, started elsewhere; pid 8 is a new codex in
+        # A's folder with no message yet, so no thread. Never pid 8's window
+        ttys = {7: "ttys037", 8: "ttys038"}
+        for cmd in (f"{CODEX} -C /x/shop", f"{CODEX} --cd=/x/shop", f"{CODEX} resume",
+                    f"{CODEX} resume --all", f"{CODEX} resume webshop", f"{CODEX} agents",
+                    f"{CODEX} fork {B}", f"{CODEX} resume {B}"):
+            with self.subTest(cmd):
+                self.assertEqual(self.ttys([self.TUI], {7: cmd, 8: CODEX}, ttys,
+                                           folders={7: "/home/me", 8: "/x/shop"},
+                                           began={7: self.BEFORE, 8: self.BEFORE}), {})
+                self.assertEqual(self.asked, [], "nothing to read a folder for")
+        for cmd in (f"{CODEX} fix the navbar", f"{CODEX} -m gpt-5"):          # control
+            with self.subTest(cmd):
+                self.assertEqual(self.ttys([self.TUI], {7: cmd, 8: CODEX}, ttys,
+                                           folders={7: "/home/me", 8: "/x/shop"},
+                                           began={7: self.BEFORE, 8: self.BEFORE}),
+                                 {A: "ttys038"})
 
     def test_what_is_not_sure_is_no_terminal(self):
         # never the wrong window: each of these could be another thread's
         one, two = {7: CODEX}, {7: CODEX, 8: CODEX}
         t1, t2 = {7: "ttys030"}, {7: "ttys030", 8: "ttys031"}
         here, both = {7: "/x/shop"}, {7: "/x/shop", 8: "/x/shop"}
-        old = {7: 1000.0, 8: 1000.0}
+        old = {7: self.BEFORE, 8: self.BEFORE}
         for why, args, kw in (
                 ("two codexes in it", ([self.TUI], two, t2), dict(folders=both, began=old)),
                 ("two threads in it", ([self.TUI, dict(self.TUI, thread=B)], one, t1),
                  dict(folders=here, began=old)),
                 ("an app's thread", ([dict(self.TUI, originator="Codex Desktop")], one, t1),
                  dict(folders=here, began=old)),
-                ("it wrote nothing since that codex began", ([self.TUI], one, t1),
-                 dict(folders=here, began={7: 3000.0})),
+                # its terminal closed, and a new codex in the folder
+                ("it is older than that codex", ([self.TUI], one, t1),
+                 dict(folders=here, began={7: self.AFTER})),
                 ("when it began is not known", ([self.TUI], one, t1), dict(folders=here)),
                 ("its folder is not known", ([self.TUI], one, t1), dict(folders=None, began=old)),
                 ("the thread has no folder", ([dict(self.TUI, cwd="")], one, t1),
                  # an empty path resolves to ccwho's own folder
                  dict(folders={7: os.path.realpath("")}, began=old)),
+                ("a folder no path can name", ([dict(self.TUI, cwd="/x/\ud800")], one, t1),
+                 dict(folders=here, began=old)),
+                ("an id with no time", ([dict(self.TUI, thread="x")], one, t1),
+                 dict(folders=here, began=old)),
                 ("that codex shows another", ([self.TUI, dict(self.TUI, thread=B, cwd="/x/shop")],
                                               {7: f"{CODEX} resume {B}"}, t1),
                  dict(folders=here, began=old))):
             with self.subTest(why):
-                self.assertNotIn(A, self.ttys(*args, **kw))
+                got = self.ttys(*args, **kw)
+                self.assertEqual({t: v for t, v in got.items() if t != B}, {})
         self.assertEqual(self.ttys([self.TUI], one, t1, folders=here, began=old),
                          {A: "ttys030"})                                  # control
 
     def test_a_programs_thread_has_none(self):
         prog = dict(self.TUI, source="exec", originator="codex_exec", host_pid=7)
         self.assertEqual(self.ttys([prog], {7: f"{CODEX} resume {A}"}, {7: "ttys030"},
-                                   folders={7: "/x/shop"}, began={7: 1000.0}), {})
+                                   folders={7: "/x/shop"}, began={7: self.BEFORE}), {})
+
+
+class TestTheFolderACodexRunsIn(unittest.TestCase):
+    """codex_folders: lsof, asked once per process - a pid with its start."""
+
+    def setUp(self):
+        self.answers, self.asked = ["p7\nfcwd\nn/x/shop\n"], []
+        self.addCleanup(setattr, engine, "_lsof", engine._lsof)
+        engine._lsof = lambda args, env=None: self.asked.append(args) or self.answers.pop(0)
+
+    def test_it_is_asked_once(self):
+        cache = {}
+        for _ in range(2):
+            self.assertEqual(engine.codex_folders({7: "Tue"}, cache), {7: "/x/shop"})
+        self.assertEqual(len(self.asked), 1)
+
+    def test_another_process_with_the_pid_is_asked_again(self):
+        cache = {}
+        self.answers.append("p7\nfcwd\nn/x/other\n")
+        engine.codex_folders({7: "Tue"}, cache)
+        self.assertEqual(engine.codex_folders({7: "Wed"}, cache), {7: "/x/other"})
+
+    def test_one_lsof_cannot_read_is_not_asked_every_scan(self):
+        cache = {}
+        for _ in range(2):
+            self.assertEqual(engine.codex_folders({7: "Tue", 8: "Tue"}, cache), {7: "/x/shop"})
+        self.assertEqual(len(self.asked), 1)
+
+    def test_a_failed_lsof_is_not_known_and_not_kept(self):
+        cache, self.answers = {}, [None] + self.answers
+        self.assertEqual(engine.codex_folders({7: "Tue"}, cache), {})
+        self.assertEqual(engine.codex_folders({7: "Tue"}, cache), {7: "/x/shop"})
+
+    def test_a_process_that_ended_is_forgotten(self):
+        cache = {}
+        self.answers.append("p8\nfcwd\nn/y\n")
+        engine.codex_folders({7: "Tue"}, cache)
+        engine.codex_folders({8: "Tue"}, cache)
+        self.assertNotIn("/x/shop", repr(cache))
 
 
 class TestARowWithATerminal(unittest.TestCase):

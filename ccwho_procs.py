@@ -1263,6 +1263,23 @@ def codex_tui(cmd):
     return ""
 
 
+def codex_stays(cmd):
+    """Does `cmd` run a codex that starts threads in the folder it was started
+    in - `codex`, with a prompt or not? Not one sent to another folder (-C) or
+    server (--remote), nor one that opens a thread that was there before
+    (resume, fork, agents): that can be of any folder."""
+    if codex_tui(cmd) is None:
+        return False
+    toks = cmd.split()
+    rest, i = toks[_program(toks)[1]:], 0
+    if any(w.startswith("-C") or w.split("=", 1)[0] in ("--cd", "--remote") for w in rest):
+        return False            # before the prompt or after it
+    while i < len(rest) and rest[i].startswith("-") and rest[i] != "--":
+        name = rest[i].split("=", 1)[0]
+        i += 1 + (name in _CODEX_VALUE_FLAGS and "=" not in rest[i])
+    return rest[i:i + 1] not in (["resume"], ["fork"], ["agents"])
+
+
 # what codex writes to stderr right before it reads its stdin (codex-rs
 # exec/src/lib.rs); with a prompt, a codex before 0.118 never reads it, and says
 # nothing of it

@@ -318,7 +318,9 @@ once its turn has ended - a question, a finished turn or a stopped one - until i
 next turn or `z` again), or, for a `codex exec` thread, program under PROGRAMS.
 Enter goes to the terminal that shows the thread, as for a Claude Code session: the one
 where codex was started as `codex resume <thread id>`, or the only codex in the thread's
-folder, when no other thread typed in a terminal is open there. When that is not sure, and
+folder, when it began before the thread and nothing else open can be the one: no other
+thread typed in a terminal there, and no codex anywhere that can show a thread of another
+folder (`-C`, `resume` with no open thread's id, `fork`, `agents`). When that is not sure, and
 for a thread in VS Code or the ChatGPT app, Enter says where it runs: ccwho cannot bring
 those windows forward. `x` kills its processes, after the usual box; end the thread where
 it runs. `ccwho ls` and `--json` list Claude

@@ -6147,25 +6147,29 @@ class TestCollectCarriesTheCodexThreads(MachinelessCollect):
     T = {"thread": "01a5eee7-6c14-78f1-b45a-ff4eb61ca7c8", "name": "fix the navbar",
          "cwd": "/x", "host_pid": 4215, "originator": "Codex Desktop"}
 
-    def collect(self, threads):
+    def setUp(self):
+        super().setUp()
+        self.lsofs = []
+
+    def collect(self, threads, cache=None):
         real = ccwho.agents_json
         ccwho.agents_json = lambda: "[]"
         ccwho.read_codex_threads = lambda env=None, cache=None: threads
         try:
-            return ccwho.collect(cache={}, status={})
+            return ccwho.collect(cache={} if cache is None else cache, status={})
         finally:
             ccwho.agents_json = real
 
-    def scan(self, cmd, tty="ttys050", lsof=None):
+    def scan(self, cmd, tty="ttys050", lsof=None, start="Tue Sep 22 13:45:15 2026", cache=None):
         """collect() with a codex (`cmd`, pid 402) in a Terminal.app tab, ttys050."""
         ccwho.ps_snapshot = lambda: ps(*TAB, (402, 401, cmd))
         ccwho.tty_snapshot = lambda: procs(*TAB_PROCS, (402, tty, ME, "codex"))
-        ccwho.ps_table = lambda: {402: ("Tue Sep 22 13:45:15 2026", "codex")}
+        ccwho.ps_table = lambda: {402: (start, "codex")}
         real = ccwho._lsof
         self.addCleanup(setattr, ccwho, "_lsof", real)
-        ccwho._lsof = lambda args, env=None: lsof
-        thread = dict(self.T, originator="codex-tui", source="vscode", mtime=4e9)
-        return self.collect([thread])[1]["codex_threads"][0]
+        ccwho._lsof = lambda args, env=None: self.lsofs.append(args) or lsof
+        thread = dict(self.T, originator="codex-tui", source="vscode")
+        return self.collect([thread], cache)[1]["codex_threads"][0]
 
     def test_the_terminal_that_shows_one_is_on_it(self):
         t = self.scan(f"/opt/bin/codex resume {self.T['thread']}")
@@ -6177,6 +6181,27 @@ class TestCollectCarriesTheCodexThreads(MachinelessCollect):
         self.assertEqual((t.get("tty"), t.get("windowed")), ("ttys050", True))
         t = self.scan("/opt/bin/codex", lsof="p402\nfcwd\nn/other\n")             # control
         self.assertEqual((t.get("tty"), t.get("windowed")), ("", None))
+
+    def test_a_codex_that_began_after_the_thread_does_not_show_it(self):
+        t = self.scan("/opt/bin/codex", lsof="p402\nfcwd\nn/x\n", start="Wed Dec 29 13:45:15 2027")
+        self.assertEqual((t.get("tty"), t.get("windowed")), ("", None))
+
+    def test_its_folder_is_read_once(self):
+        cache = {}
+        for _ in range(2):
+            self.assertEqual(self.scan("/opt/bin/codex", lsof="p402\nfcwd\nn/x\n",
+                                       cache=cache)["tty"], "ttys050")
+        self.assertEqual(len(self.lsofs), 1)
+
+    def test_a_terminal_that_could_not_be_looked_for_never_fails_the_scan(self):
+        real = ccwho.codex_ttys
+        self.addCleanup(setattr, ccwho, "codex_ttys", real)
+
+        def boom(*a, **k):
+            raise ValueError("x")
+        ccwho.codex_ttys = boom
+        t = self.scan("/opt/bin/codex")
+        self.assertEqual((t["thread"], t["tty"], t["windowed"]), (self.T["thread"], "", None))
 
     def test_a_terminal_no_app_shows_is_no_window(self):
         t = self.scan(f"/opt/bin/codex resume {self.T['thread']}", tty="ttys099")

@@ -1442,7 +1442,6 @@ def doctor_banner_cached(state, now=None):
     return line
 
 
-REX_LOOK = 5.0          # what Rex and macOS may take to say which of its windows are open
 KEEP_LOG_LINES = int(os.environ.get("CCWHO_KEEP_LOG_LINES", "1000"))
 LOG_TRIM_EVERY = 86400.0        # once a day: 96 runs a day need not each rewrite it
 
@@ -5153,18 +5152,17 @@ def _arg(argv, flag, default):
 
 def restore_all(argv):
     """`ccwho restore`, and with --open Rex's windows after the sessions: Rex's server
-    brings its tabs back, and its app opens one window. Only when some were noted."""
+    brings its tabs back, and its app opens one window. Only when some were noted, and
+    Rex is open: of a session it had, restore() says to open Rex."""
     rc = restore(argv)
     rex = engine.terms.REX
-    if "--open" in argv and rc != 2 and rex.windows_noted():
-        rex.note_windows(REX_LOOK)              # no list may have run since the restart
-        if rex.windows_missing():
-            opened, why = rex.windows_back()
-            if opened:
-                print(f"opened {opened} Rex window(s) again")
-            if why:
-                print(f"ccwho restore: {why}", file=sys.stderr)
-                rc = rc or 1
+    if "--open" in argv and rc != 2 and rex.windows_to_mind():
+        opened, why = rex.windows_back()
+        if opened:
+            print(f"opened {opened} Rex window(s) again")
+        if why:
+            print(f"ccwho restore: {why}", file=sys.stderr)
+            rc = rc or 1
     return rc
 
 

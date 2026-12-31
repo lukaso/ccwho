@@ -1781,6 +1781,34 @@ class TestAJumpToARexPane(unittest.TestCase):
         self.assertEqual((said, self.ends_on()), ("focused /dev/ttys058", "block:b"))
         self.assertEqual(len(self.asked_for(calls)), 2)
 
+    TOGGLED = {"client_id": "client:mac", "action": "client.quick_terminal.toggle"}
+
+    def test_q_hides_the_quick_terminal_it_is_the_one_pane_of(self):
+        calls = self.rex()
+        self.assertIs(terms.REX.hide_quick("block:q", 5.0), True)
+        self.assertEqual(self.moved(calls), [("client.perform", self.TOGGLED)])
+
+    def test_it_hides_nothing_else(self):
+        for block, others, why in (("block:b", (), "a pane of another session"),
+                                   ("block:gone", (), "no pane"),
+                                   ("block:q", ("block:q2",), "a second pane is in use there")):
+            with self.subTest(why):
+                calls = self.rex(others=others)
+                self.assertIs(terms.REX.hide_quick(block, 5.0), False)
+                self.assertEqual(self.moved(calls), [])
+
+    def test_a_session_of_one_pane_is_no_quick_terminal(self):
+        calls = self.rex(quick="notes")
+        self.assertIs(terms.REX.hide_quick("block:q", 5.0), False)
+        self.assertEqual(self.moved(calls), [])
+
+    def test_a_rex_that_does_not_hide_it_is_a_no(self):
+        for bad in ((1, "", "code=refused Remote Control"), subprocess.TimeoutExpired("rex", 1)):
+            for method in ("client.perform", "target.resolve"):
+                with self.subTest(method, bad=bad):
+                    self.rex(fail={method: bad})
+                    self.assertIs(terms.REX.hide_quick("block:q", 5.0), False)
+
     def test_it_is_watched_once_rex_is_the_front_app(self):
         # the window is Rex's own main one at once, and Rex comes in front of the
         # app you are in later: it gives the focus back then (review)

@@ -1174,6 +1174,8 @@ class CcwhoUi(App):
         Binding("z", "unpark", "unpark"),
         Binding("r", "restart", "restart", show=False),
         Binding("q", "quit", "quit"),
+        # to the shell: in Rex's quick terminal q hides the window (ccwho.live_list)
+        Binding("ctrl+q", "quit_to_shell", "", show=False, priority=True),
     ]
 
     def __init__(self, adapter=None, collector=None):
@@ -3581,6 +3583,9 @@ class CcwhoUi(App):
         # printed. With message= the runner saw None and never re-executed.
         self.exit(result="restart")
 
+    def action_quit_to_shell(self):
+        self.exit(result="shell")
+
     @on(Input.Changed, "#search")
     def searched(self, event):
         self.filter_text = event.value
@@ -4055,6 +4060,8 @@ def main(app=None, headless=False):
         raise
     if result == "restart":
         return 42                   # the runner re-execs on 42
+    if result == "shell" and os.environ.get("CCWHO_CTRL_Q"):
+        return 44                   # only to a runner that knows it (ccwho.run_ui)
     code = app.return_code
     if code:
         # Textual printed its traceback and ended. Not 0: the hotkey window

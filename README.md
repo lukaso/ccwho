@@ -151,7 +151,10 @@ to wait. After that, `ccwho restore --open` opens the ones Rex did not bring bac
   is, and you open the quick terminal.
 - The rows show Claude Code's own title, not the name of the Rex tab.
 - The hotkey window that `ccwho setup` adds is an iTerm2 feature. In Rex, run `ccwho`
-  in the quick terminal, and give that a shortcut in Settings > Interface.
+  in the quick terminal, and give that a shortcut in Settings > Interface. `q` hides the
+  quick terminal, and the list starts again, from the code on disk, when the shortcut
+  shows it. `Ctrl+Q` ends in the shell. So does `q` when Remote Control is off, or when
+  the quick terminal has a second pane or tab: Rex hides all of it or nothing.
 
 ## Why
 
@@ -219,7 +222,8 @@ ccwho                         # on a terminal
 | `z` | park the session: you keep it, but not now. A box asks why (Enter parks, Esc parks nothing; the note may stay empty), and the row moves to a quiet PARKED group with your note as its second line. A click on `[park]` on a row with a question for you (▲) opens the same box; a finished turn (△) does not show it, as Enter or a click on it moves it to STOPPED; `z` still parks it. The highlight stays in the group the row left, on the next row (the one above when it was the last), so Enter goes on to the next session that needs you; with no other row there, or when the row stays where it is (under MORE RESULTS in a search), it stays on the parked row. The park ends when the session writes a new turn (on a question for you, when it asks you something new: a turn that a peer, a finished task or a subagent started does not end it), when you go to it (Enter or a click that brings its window forward or gives it one, or Enter on an ended one, which reopens it), or with `z` on the parked row - then the row is as if it was never parked. Notes are kept in `parked.json` in `~/.ccwho` (or `$CCWHO_DIR`), so they outlive a restart, which text left unsent in a prompt box does not. A Codex thread parks too, once its turn has ended - a question, a finished turn or a stopped one; not while it says "waiting?", as its turn is still open. Enter on it says where it runs and brings nothing forward, so only its next turn or `z` ends the park. Not on a busy row (its next turn would end the park), a program's (a `codex exec` thread too) or an ended one |
 | `o` | a menu of every save, newest first, with how many of its sessions run now and how many it would reopen; the last save before the restart is marked. Running sessions, and those Claude Desktop or a program ran, are left alone |
 | `r` | restart the list |
-| `q` | quit |
+| `q` | quit. In Rex's quick terminal: hide it - the hotkey opens a new list ([Rex](#rex)) |
+| `Ctrl+Q` | quit to the shell, there too |
 
 The second line of every row is the **recap** Claude Code writes into the
 transcript itself (`away_summary`), always with its age: one session's newest recap

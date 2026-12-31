@@ -20,14 +20,17 @@ import json
 import math
 import os
 import re
+import select
 import shutil
 import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import termios
 import threading
 import time
+import tty
 import uuid
 
 import ccwho_engine as engine
@@ -512,6 +515,8 @@ def show(argv):
 
 
 UI_RESTART = 42             # what ccwho_ui exits with when you press R
+UI_SHELL = 44               # ... and ctrl+q, when run_ui says it knows it
+HIDE_WAIT = 5.0             # seconds Rex gets to hide its quick terminal
 
 
 def find_uv():
@@ -579,7 +584,71 @@ def remember_window_size():
         pass
 
 
-def run_ui():
+def in_rex_pane(env):
+    """The Rex pane this runs in, "" when it is not directly in one: a program
+    started from a pane inherits its REX_BLOCK, and a multiplexer is in between."""
+    if env.get("TERM_PROGRAM") != "rex" or env.get("TMUX") or env.get("STY"):
+        return ""
+    return env.get("REX_BLOCK") or ""
+
+
+def live_list():
+    """Bare `ccwho`. Rex's hotkey only shows and hides its quick terminal: it
+    runs nothing, and tells nobody. So there q hides it, and this waits in it
+    for the focus and starts the list again, from the code on disk - as q and the
+    hotkey do in iTerm2. Ctrl+Q, or a Rex that does not hide it, ends in the shell."""
+    block = in_rex_pane(os.environ)
+    if not block:
+        return run_ui()
+    rc = run_ui(ctrl_q=True)
+    if rc:
+        return 0 if rc == UI_SHELL else rc
+    if wait_to_be_shown(lambda: engine.terms.REX.hide_quick(block, HIDE_WAIT)):
+        os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])
+    return 0
+
+
+FOCUS_IN, FOCUS_OUT = b"\x1b[I", b"\x1b[O"
+
+
+def wait_to_be_shown(hide):
+    """Hide the window with `hide()` and wait until it has the focus again, or a
+    key: True. False for ctrl-C and ctrl-D, and when it was not hidden."""
+    fd = sys.stdin.fileno()
+    try:
+        before = termios.tcgetattr(fd)
+    except termios.error:
+        return False
+
+    def say(text):
+        sys.stdout.write(text)
+        sys.stdout.flush()
+    try:
+        tty.setcbreak(fd)
+        say("\x1b[?1004h")              # the terminal says when it gets and loses the focus
+        if not hide():
+            return False
+        # it may have said at once that it has the focus: from before it was hidden
+        termios.tcflush(fd, termios.TCIFLUSH)
+        say("ccwho: the hotkey, or any key, opens the list again - Ctrl+C for the shell")
+        got = b""
+        while True:
+            more = os.read(fd, 1024)
+            if not more or b"\x04" in more:
+                return False
+            got = (got + more).replace(FOCUS_OUT, b"")
+            if got in (b"\x1b", b"\x1b[") and select.select([fd], [], [], 1.0)[0]:
+                continue                # the rest of it
+            if got:
+                return True
+    except KeyboardInterrupt:
+        return False
+    finally:
+        say("\x1b[?1004l\r\x1b[K")
+        termios.tcsetattr(fd, termios.TCSADRAIN, before)
+
+
+def run_ui(ctrl_q=False):
     """Hand over to the TUI. uv fetches Textual from the script's own header, so
     there is no virtualenv to make - but if uv is missing, say that in one line
     rather than dying in an import."""
@@ -593,7 +662,8 @@ def run_ui():
               file=sys.stderr)
         return 1
     while True:
-        done = subprocess.run([uv, "run", "--quiet", "--script", ui])
+        done = subprocess.run([uv, "run", "--quiet", "--script", ui],
+                              env={**os.environ, "CCWHO_CTRL_Q": "1"} if ctrl_q else None)
         if done.returncode != UI_RESTART:
             return done.returncode
         # R: the code on disk changed under a window that stays open for days
@@ -5088,7 +5158,7 @@ def main(argv=None):
     # Bare `ccwho` on a terminal is the live list. With options, or piped, it
     # is `ccwho ls` - the table scripts and agents read.
     if not argv and sys.stdout.isatty():
-        return run_ui()
+        return live_list()
     if argv and argv[0] in COMMAND_TAKES:
         args = command_args(argv[0], argv[1:])
         if isinstance(args, int):

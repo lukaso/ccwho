@@ -913,6 +913,37 @@ class TestTheAdapterTalksToIterm(unittest.TestCase):
         self.assertNotIn("resume", said)
 
 
+class TestCtrlQIsTheWayToTheShell(unittest.IsolatedAsyncioTestCase):
+    """q hides Rex's quick terminal, so there ctrl+q is what ends the list."""
+
+    async def ends(self, key, search=False, box=False):
+        app = ui.CcwhoUi(adapter=FakeAdapter())
+        async with app.run_test(size=(120, 30)) as pilot:
+            await pilot.pause()
+            if search:
+                await pilot.press("slash")
+            if box:
+                from textual.screen import ModalScreen
+                await app.push_screen(ModalScreen())
+            await pilot.press(key)
+            await pilot.pause()
+        return app.return_value
+
+    async def test_ctrl_q_says_shell_and_q_does_not(self):
+        self.assertEqual(await self.ends("ctrl+q"), "shell")
+        self.assertEqual(await self.ends("ctrl+q", search=True), "shell")
+        self.assertEqual(await self.ends("ctrl+q", box=True), "shell")
+        self.assertIsNone(await self.ends("q"))
+
+    def test_the_runner_hears_it_only_when_it_asked(self):
+        import os
+        # an older ccwho still open would take any code but 0 for an error
+        app = mock.Mock(run=lambda headless: "shell", return_code=0)
+        for env, code in (({"CCWHO_CTRL_Q": "1"}, 44), ({}, 0)):
+            with mock.patch.dict(os.environ, env):
+                self.assertEqual(ui.main(app), code)
+
+
 class TestRestart(UiTest):
     async def test_r_exits_with_the_code_the_runner_re_execs_on(self):
         app = self.app()

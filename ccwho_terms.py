@@ -1170,6 +1170,23 @@ class Rex(App):
         return [(w, name[:-len(ending)]) for w, name in there
                 if name.endswith(ending) and windows.shows_a_terminal(w)]
 
+    def hide_quick(self, block, deadline):
+        """Hide the quick terminal, if this pane is the only one in it: True
+        once Rex did. The one action Rex has for it shows it when it is hidden,
+        so this is for a pane that you type in."""
+        def go(end):
+            said = self._call(end, "target.resolve", {"kinds": ["session"], "queries": [block]})
+            its = next((r["target"] for r in said.get("results") or [] if r.get("target")), {})
+            if its.get("label") != self.quick_session:
+                return False
+            said = self._call(end, "session.list_blocks", {"session_id": its["session_id"]})
+            if [b["block_id"] for b in said.get("blocks") or [] if b.get("window_id")] != [block]:
+                return False
+            client = self._app_client(self._processes(end)[0], end)
+            self._call(end, "client.perform", {"client_id": client, "action": "client.quick_terminal.toggle"})
+            return True
+        return bool(self._within(deadline, go)[0])
+
     def _refused(self, client, end):
         """Raises what Rex refuses with, before the screen moves."""
         try:

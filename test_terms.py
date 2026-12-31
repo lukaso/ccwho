@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import ctypes
 import fcntl
 import itertools
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -900,6 +902,10 @@ class SeenWindows:
         self.front = None if self.stays else name
         self.raised = self.clock()
 
+    @staticmethod
+    def number(name):
+        return name
+
     def here(self, name):
         return name in self.windows or bool(self.raised) and self.clock() >= self.raised + self.goes
 
@@ -942,9 +948,9 @@ class TestARexWindowIsRaised(unittest.TestCase):
     def went(self, seen, **kw):
         return self.went_in(5.0, seen, **kw)
 
-    def went_in(self, deadline, seen, **kw):
+    def went_in(self, deadline, seen, tty="ttys058", **kw):
         calls = self.rex(windows=3, seen=seen, **kw)
-        return terms.focus(terms.REX, "ttys058", deadline), [
+        return terms.focus(terms.REX, tty, deadline), [
             c[:2] for c in calls if c[0] in self.MOVES and not self.only_asks(c)]
 
     @staticmethod
@@ -1166,8 +1172,7 @@ class TestARexWindowIsRaised(unittest.TestCase):
 
     def test_on_another_desktop_too_only_a_window_that_is_proven(self):
         testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
-        for away in ({"far": [self.B, False]}, {"far": [self.B, True], "off": [self.B, True]},
-                     {"far": ["pane c - work", True]}):
+        for away in ({"far": [self.B, False]}, {"far": ["pane c - work", True]}):
             said, moved = self.went(SeenWindows(away=away))
             self.assertTrue(said.startswith(terms.WENT[1]), said)
             self.none_after(moved)
@@ -1383,11 +1388,196 @@ class TestARexWindowIsRaised(unittest.TestCase):
         self.assertLessEqual(asked[0][1], terms.REX_WINDOW_WAIT)
         self.assertLess(asked[1][1], terms.REX_WINDOW_WAIT - 0.05)
 
-    def test_two_windows_with_a_terminal_and_its_name_prove_none(self):
+    def test_of_two_windows_that_show_it_the_one_used_last_is_raised(self):
+        # both have it, and nothing changes in either: Rex is not asked
+        for windows in ({"one": [self.B, True], "two": [self.B, True]},
+                        {"away": {"one": [self.B, True], "two": [self.B, True]}}):
+            said, moved = self.went(SeenWindows(**windows))
+            self.assertEqual((said, [m[0] for m in moved]), ("focused /dev/ttys058", self.RAISED))
+            self.assertEqual(moved[1], ("raise", "one"))
+
+    TWO = {"big": ["pane c - work", True], "small": ["pane a - work", True]}
+
+    def notes(self, *seen):
+        """What the list saw, one look after the other, in a folder of its own."""
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home)
+        self.noted = os.path.join(home, "rex-tabs.json")
+        testkit.patch(self, engine.terms, "tabs_path", lambda: self.noted)
+        testkit.patch(self, engine.terms, "app_snapshot", lambda: "PID UID UCOMM\n510 %d Rex\n" % os.getuid())
+        for windows in seen:
+            self.rex(seen=windows)
+            terms.REX.note_tabs(1.0)
+
+    def test_a_tab_comes_back_in_the_window_it_was_last_open_in(self):
+        # it came up in whichever window of its session was in front: a small one
+        # on another screen, and it stayed there (2026-12-31)
+        for last, other in (("small", "big"), ("big", "small")):
+            with self.subTest(last):
+                self.notes(SeenWindows(**{**self.TWO, last: [self.B, True]}))
+                seen = SeenWindows(shows=[self.B, True], main=["x - other", True], **self.TWO)
+                said, moved = self.went(seen)
+                self.assertEqual((said, [m[0] for m in moved]),
+                                 ("focused /dev/ttys058", self.ASKED + ["raise", "open"]))
+                self.assertEqual({m[1] for m in moved if m[0] == "raise"}, {last})
+                self.assertEqual((seen.windows[last], seen.windows[other], seen.windows["main"]),
+                                 ([self.B, True], self.TWO[other], ["x - other", True]))
+
+    def test_another_pane_of_that_tab_goes_there_too(self):
+        # its window was named after the pane you were in, not the one you click
+        self.notes(SeenWindows(small=["pane x - work", True], big=["pane c - work", True]))
+        seen = SeenWindows(shows=["pane x - work", True], **self.TWO)
+        said, _moved = self.went(seen, lands="block:x")
+        self.assertEqual((seen.front, seen.windows["small"]), ("small", ["pane x - work", True]))
+
+    def test_the_window_that_has_it_now_comes_up_whatever_was_noted(self):    # control
+        self.notes(SeenWindows(big=[self.B, True], small=["pane a - work", True]))
+        said, moved = self.went(SeenWindows(big=["pane a - work", True], small=[self.B, True]))
+        self.assertEqual((said, [m[0] for m in moved], moved[1][1]), ("focused /dev/ttys058", self.RAISED, "small"))
+
+    def test_the_last_look_counts_and_one_without_the_tab_does_not(self):
+        self.notes(SeenWindows(big=[self.B, True], small=["pane a - work", True]),
+                   SeenWindows(big=["pane a - work", True], small=[self.B, True]),
+                   SeenWindows(**self.TWO), SeenWindows())
+        seen = SeenWindows(shows=[self.B, True], **self.TWO)
+        self.went(seen)
+        self.assertEqual(seen.front, "small")
+
+    def test_of_two_that_showed_it_the_one_in_front_counts(self):
+        self.notes(SeenWindows(small=[self.B, True], big=[self.B, True]))
+        seen = SeenWindows(shows=[self.B, True], **self.TWO)
+        self.went(seen)
+        self.assertEqual(seen.front, "small")
+
+    def test_the_mark_that_moves_before_a_title_is_no_part_of_it(self):
+        self.notes(SeenWindows(small=["\u2733 pane b - work", True], big=["pane c - work", True]))
+        seen = SeenWindows(shows=["* pane b - work", True], **self.TWO)
+        self.went(seen, titles={"block:b": "* pane b"})
+        self.assertEqual(seen.front, "small")
+
+    def test_a_jump_notes_what_it_changes(self):
+        # no list was open to see it: the tab that made place, and the one that came.
+        # One with a title of a shell has no name to find it by, only its own id
+        for owner, title in (("claude", self.B), ("zsh", "Claude Code ~/x - work")):
+            with self.subTest(owner):
+                testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.3)
+                self.notes()
+                self.went(SeenWindows(shows=[title, True], small=["pane a - work", True], big=["pane c - work", True]),
+                          owners={"block:b": owner})
+                seen = SeenWindows(shows=[title, True], **self.TWO)
+                self.went(seen, owners={"block:b": owner})
+                self.assertEqual(seen.front, "small")
+
+    def test_a_tab_a_jump_went_to_is_known_under_a_newer_title_too(self):
+        # Claude Code gives a session a new title as it goes on
+        self.notes()
+        self.went(SeenWindows(shows=[self.B, True], small=["pane a - work", True], big=["pane c - work", True]))
+        seen = SeenWindows(shows=["a new title - work", True], **self.TWO)
+        said, _moved = self.went(seen, titles={"block:b": "a new title"})
+        self.assertEqual((said, seen.front), ("focused /dev/ttys058", "small"))
+
+    def test_a_window_that_did_not_come_up_is_not_noted_for_the_tab(self):
+        # Rex may have shown the tab in another one
         testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
-        said, moved = self.went(SeenWindows(one=[self.B, True], two=[self.B, True]))
-        self.assertTrue(said.startswith(terms.WENT[1]), said)
-        self.none_after(moved)
+        for stays in (True, False):                                         # False: control
+            self.notes()
+            self.went(SeenWindows(shows=["Claude Code ~/x - work", True], small=["pane a - work", True], stays=stays),
+                      owners={"block:b": "zsh"})
+            with open(engine.terms.tabs_path()) as f:
+                self.assertEqual("window:w2" in json.load(f)["tabs"], not stays)
+
+    def test_a_newer_look_counts_more_than_the_last_jump(self):
+        self.notes()
+        self.went(SeenWindows(shows=[self.B, True], small=["pane a - work", True], big=["pane c - work", True]))
+        self.rex(seen=SeenWindows(big=[self.B, True], small=["pane a - work", True]))   # you moved it since
+        terms.REX.note_tabs(1.0)
+        seen = SeenWindows(shows=[self.B, True], small=["pane a - work", True], big=["pane c - work", True])
+        self.went(seen)
+        self.assertEqual(seen.front, "big")
+
+    def test_the_tab_that_made_place_comes_back_there_too(self):
+        self.notes()
+        self.went(SeenWindows(shows=["pane a - work", True], small=[self.B, True], big=["pane c - work", True]),
+                  tty="ttys057")
+        seen = SeenWindows(shows=[self.B, True], big=["pane c - work", True], small=["pane a - work", True])
+        self.went(seen)
+        self.assertEqual(seen.front, "small")
+
+    def test_a_window_that_went_or_has_another_session_now_is_not_used(self):
+        for name, small in (("closed", {}), ("another session", {"small": ["x - other", True]}),
+                            ("the notice", {"small": ["pane a - work", False]})):
+            with self.subTest(name):
+                self.notes(SeenWindows(small=[self.B, True], big=["pane c - work", True]))
+                seen = SeenWindows(shows=[self.B, True], big=["pane c - work", True], **small)
+                said, _moved = self.went(seen)
+                self.assertEqual((said, seen.front), ("focused /dev/ttys058", "big"))
+                self.assertEqual(seen.windows.get("small"), small.get("small"))
+
+    def test_it_may_be_on_another_desktop(self):
+        self.notes(SeenWindows(far=[self.B, True]))
+        seen = SeenWindows(shows=[self.B, True], big=["pane c - work", True], away={"far": ["pane a - work", True]})
+        said, _moved = self.went(seen)
+        self.assertEqual((said, seen.front, seen.away["far"]), ("focused /dev/ttys058", "far", [self.B, True]))
+
+    def test_what_another_run_of_rex_had_is_not_used(self):
+        # its windows have new numbers: an old one may be any window now
+        self.notes(SeenWindows(small=[self.B, True]))
+        with open(engine.terms.tabs_path()) as f:
+            book = json.load(f)
+        self.assertEqual(book["app"], 510)
+        with open(engine.terms.tabs_path(), "w") as f:
+            json.dump(dict(book, app=511), f)
+        seen = SeenWindows(shows=[self.B, True], **self.TWO)
+        self.went(seen)
+        self.assertEqual(seen.front, "big")
+
+    def test_a_damaged_note_stops_no_jump(self):
+        for text in ("", "{", "[]", '{"app": 510}', '{"app": 510, "tabs": [1]}', '{"app": 510, "tabs": {"work\\npane b": "x"}}'):
+            with self.subTest(text):
+                self.notes()
+                with open(engine.terms.tabs_path(), "w") as f:
+                    f.write(text)
+                seen = SeenWindows(shows=[self.B, True], **self.TWO)
+                self.assertEqual((self.went(seen)[0], seen.front), ("focused /dev/ttys058", "big"))
+        testkit.patch(self, engine.terms, "tabs_path", lambda: "/nowhere/at/all/rex-tabs.json")     # nor one it cannot write
+        self.assertEqual(self.went(SeenWindows(shows=[self.B, True], **self.TWO))[0], "focused /dev/ttys058")
+
+    def test_a_look_writes_only_what_is_new_and_keeps_a_few_hundred(self):
+        windows = SeenWindows(small=[self.B, True], main=["pane q - quick-terminal", True])
+        self.notes(windows)
+        with open(engine.terms.tabs_path()) as f:
+            self.assertEqual(json.load(f), {"app": 510, "tabs": {"pane b - work": "small"}})
+        self.assertEqual(os.stat(engine.terms.tabs_path()).st_mode & 0o777, 0o600)
+        before = os.stat(engine.terms.tabs_path()).st_ino
+        terms.REX.note_tabs(1.0)
+        self.assertEqual(os.stat(engine.terms.tabs_path()).st_ino, before)
+        for n in range(terms.TABS_KEPT + 5):
+            windows.windows = {"small": [f"t{n} - work", True]}
+            terms.REX.note_tabs(1.0)
+        with open(engine.terms.tabs_path()) as f:
+            tabs = json.load(f)["tabs"]
+        self.assertEqual((len(tabs), list(tabs)[-1]), (terms.TABS_KEPT, f"t{terms.TABS_KEPT + 4} - work"))
+
+    def test_the_look_fails_no_scan(self):
+        self.notes(SeenWindows(small=[self.B, True]))
+        for windows in (None, mock.Mock(titles=mock.Mock(side_effect=OSError("x")))):
+            testkit.patch(self, engine.terms, "app_windows", lambda pid, end, w=windows: contextlib.nullcontext(w))
+            terms.REX.note_tabs(1.0)
+        testkit.patch(self, engine.terms, "app_snapshot", lambda: "")           # Rex does not run
+        terms.REX.note_tabs(1.0)
+        with open(engine.terms.tabs_path()) as f:
+            self.assertEqual(json.load(f)["tabs"], {"pane b - work": "small"})
+
+    def test_a_window_is_known_by_its_number(self):
+        def number(window, out):
+            ctypes.cast(out, ctypes.POINTER(ctypes.c_uint32))[0] = 22566
+            return 0 if window == 7 else -25201
+        ax = mock.Mock(_AXUIElementGetWindow=number)
+        windows = terms._AppWindows(ax, mock.Mock(), 510, time.monotonic() + 5)
+        self.assertEqual((windows.number(7), windows.number(8)), (22566, None))
+        without = terms._AppWindows(mock.Mock(spec=["AXUIElementCreateApplication"]), mock.Mock(), 510, 1)
+        self.assertIsNone(without.number(7))                    # not a public call
+
 
     def test_two_sessions_of_one_name_prove_none(self):
         testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
@@ -1479,11 +1669,11 @@ class TestARexWindowIsRaised(unittest.TestCase):
                 self.assertEqual((said, [m[0] for m in moved]), ("focused /dev/ttys058", self.RAISED))
                 self.assertEqual(moved[1], ("raise", "out"))
 
-    def test_the_only_tab_shown_in_two_windows_proves_none(self):
+    def test_the_only_tab_shown_in_two_windows_comes_up_in_the_one_used_last(self):
         testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
         said, moved = self.went(SeenWindows(one=["Node ~ - work", True], two=["Node ~ - work", True]),
                                 titles={"block:b": ""}, one_tab=True)
-        self.none_after(moved)
+        self.assertEqual((said, {m[1] for m in moved if m[0] == "raise"}), ("focused /dev/ttys058", {"one"}))
 
     def test_the_only_tab_of_each_of_two_sessions_of_one_name_proves_none(self):
         testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
@@ -1684,6 +1874,8 @@ class TestAJumpToARexPane(unittest.TestCase):
         testkit.patch(self, engine.terms, "REX_CLI", "/fake/rex")
         testkit.patch(self, engine.terms, "tty_names", lambda: {f"16/{n}": f"ttys{n:03d}" for n in range(100)})
         testkit.patch(self, engine.terms, "REX_STAYS", 0.5 if gives_back else 0.0)
+        if not getattr(self, "noted", None):            # never what your own list noted
+            testkit.patch(self, engine.terms, "tabs_path", lambda: "/nowhere/rex-tabs.json")
         self.read = []
 
         def buffer(pid):

@@ -144,6 +144,12 @@ to wait. After that, `ccwho restore --open` opens the ones Rex did not bring bac
   Accessibility: Rex Server for a list in Rex, iTerm for one in iTerm2, ccwho-jump for links.
   That lets every program run in that app control your Mac, so ccwho never asks for it.
   A window on another desktop is found too, and macOS goes to that desktop.
+  A tab that no window shows comes back in the window it was last open in, and that
+  window changes to it. Rex does not say which that was, so the list notes it
+  (`rex-tabs.json` in `~/.ccwho`, or `$CCWHO_DIR`), and a jump does too. When that
+  window is closed, or has another session now, or nothing was noted (you changed the
+  tab while no list was open, or its title has changed since), it is the window of
+  its session that is in front.
   Without it, Rex shows the session in the window you used last, and ccwho says to look
   in Rex's main window - and, for a tab pulled out of it, to click Go to Window there.
   One Rex window with tabs needs none of this.

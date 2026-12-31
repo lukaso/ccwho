@@ -123,6 +123,7 @@ PULSE_EVERY = 0.45             # the blink on a row that is being opened
 # fifteen changed four times a minute, and acting on every change is ~4% of a
 # core.
 FOCUS_DEADLINE = engine.terms.JUMP_DEADLINE
+NOTE_TABS_FOR = 2.0     # what macOS may take to say what Rex's windows show, in a scan
 ALERT_DEADLINE = 5.0           # osascript's notification: never without one
 ALERT_RETRY = 60.0             # a warning not sent: again, but not on every scan
 COMPACT_DEADLINE = 5.0         # each of the two asks that type /compact (terms.type_compact)
@@ -3739,6 +3740,7 @@ class Collector:
             return Fleet([], False, "", f"could not read the fleet ({type(ex).__name__})",
                          secure=self.secure_input(), doctor=self.doctor())
         self.release(rows, seen_at, seen_mono)
+        self.note_tabs(rows)
         # The scan's own answer to the cheap question, so the next cheap check
         # does not see a changed world and scan all over again.
         if status.get("watch") is not None:
@@ -3759,6 +3761,15 @@ class Collector:
             import ccwho as runner
             runner.release_claims(engine.live_ids(rows), seen_at, seen_mono)
         except Exception:
+            pass
+
+    def note_tabs(self, rows):
+        """Which of Rex's windows shows which tab, for the next jump
+        (ccwho_terms._note_tabs). Never the reason the list goes down."""
+        try:
+            if any(row.get("terminal") == engine.terms.REX.key for row in rows):
+                engine.terms.REX.note_tabs(NOTE_TABS_FOR)
+        except Exception:                            # an engine of before has none
             pass
 
     def usage(self, rows, procs=None):

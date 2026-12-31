@@ -736,6 +736,40 @@ class TestTheListLetsGoOfLaunchesItSeesRunning(unittest.TestCase):
         self.assertEqual(runner._reason(runner._read_claim(self.SID), time.time(), None)[0], "unresolved")
 
 
+class TestTheListNotesRexsWindows(unittest.TestCase):
+    """You change tabs in Rex itself too: the list notes which window shows which,
+    so a jump brings a tab back in the window it was last open in."""
+
+    def scan(self, *rows, note=None):
+        noted = []
+        collector = ui.Collector()
+        collector.reload = lambda: None
+        collector.secure_input = lambda: ""
+        collector.usage = lambda rows, procs=None: {"state": "unknown"}
+
+        def collect(cache=None, status=None):
+            status.update(source_ok=True)
+            return list(rows), {}
+        with mock.patch.object(ui.engine, "collect", collect), mock.patch.object(
+                ui.engine.terms.REX, "note_tabs", note or noted.append, create=True):
+            return collector.fleet(), noted
+
+    def test_each_scan_notes_them_with_a_deadline(self):
+        _fleet, noted = self.scan(dict(row("11111111-1111-4111-8111-111111111111"), terminal="rex"), dict(row("22222222-2222-4222-8222-222222222222"), terminal="iterm2"))
+        self.assertEqual(len(noted), 1)
+        self.assertLessEqual(noted[0], 2.0)
+
+    def test_with_no_session_in_rex_nothing_is_asked(self):                 # control
+        for rows in ((), (dict(row("11111111-1111-4111-8111-111111111111"), terminal="iterm2"), dict(row("22222222-2222-4222-8222-222222222222")))):
+            self.assertEqual(self.scan(*rows)[1], [])
+
+    def test_a_look_that_fails_leaves_the_list_as_it_is(self):
+        def broken(_deadline):
+            raise AttributeError("an engine of before")
+        fleet, _ = self.scan(dict(row("11111111-1111-4111-8111-111111111111"), terminal="rex"), note=broken)
+        self.assertEqual((len(fleet.rows), fleet.error), (1, ""))
+
+
 class TestKeys(UiTest):
     async def test_enter_goes_to_the_selected_session(self):
         adapter = FakeAdapter()

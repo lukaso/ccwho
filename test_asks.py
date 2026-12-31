@@ -1318,6 +1318,15 @@ class TestARequestToPasteItHereIsAnAsk(unittest.TestCase):
                      "Run it, then paste back here.", "Paste here when it is done.",
                      "Paste what is here to me.",
                      "Do not stop it, paste the output here.",
+                     # the fourth review
+                     "Do not stop at the first error and paste the full output here.",
+                     "Don't close it and paste the output here.",
+                     "Do not worry about the errors and paste the output here.",
+                     "Never mind the warning and paste the output here.",
+                     "Never mind the warning or paste it here.",
+                     "Paste only the lines that failed here.", "Paste just the test that failed here.",
+                     "Paste logs from the run that failed here.", "Paste errors that are here to me.",
+                     "Paste to me what is here.",
                      "I pushed it, so paste the output here."):
             with self.subTest(line):
                 self.assertEqual(ccwho.ask_line(line + "\n\nThe rest is done."), line)
@@ -1343,6 +1352,7 @@ class TestARequestToPasteItHereIsAnAsk(unittest.TestCase):
                      "You do not need to run it or paste it here.",
                      "Never, for any reason, paste the key here.",
                      "I ran it, and paste the result here:", "Users copy and paste their key here.",
+                     "Do not cut and paste the token here.", "No need to copy and paste it here.",
                      "Paste support here is done.", "Paste here is broken.",
                      "Copy-paste errors here were fixed.", "Paste handling lives here now.",
                      'The button says "Paste it here."', "> Paste it here.",

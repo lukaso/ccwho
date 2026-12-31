@@ -748,14 +748,19 @@ _PASTE_LEAD = {"please", "just", "also", "then", "now", "next", "first", "instea
 _NOT_YOU = re.compile(r"\W*(?:i|we|they|he|she|users|people|customers|clients|visitors|everyone)(?![\w/])")
 # "do not run it or paste it", not "run it without sudo and paste it"
 _NOT_TO = re.compile(r"\W*(?:(?:please|so|and|but|just|you) )*(?:(?:do|need|must|should|can)(?: ?not|n['’]t)"
-                     r"|can['’]t|never|not|no need)(?!\w)")
+                     r"|can['’]t|never(?! mind)|not|no need)(?!\w)")
+# and it reaches the paste over an "or", or as "copy and paste": "do not stop at
+# the first error and paste the output here" asks you
+_NOT_REACHES = re.compile(r"(?:\bor|\b(?:copy|cut) and)\W*\Z")
 # "paste" is a thing: "paste support here is done", "paste handling lives here" -
-# a verb beside the "here", and no word after "paste" that begins what is pasted
+# a verb beside the "here", no word after "paste" that begins what is pasted, and
+# no "that" before the verb: "paste logs from the run that failed here"
 _A_VERB = (r"(?:is|are|was|were|has|have|had|does|did|will|can|cannot|works?|worked|fails?|failed|lives?"
            r"|breaks?|broke|happens?|happened|belongs?)")
 _A_PASTE = re.compile(r"(?!\s*(?:me |back |in )*(?:it|this|that|them|these|those|the|an?|its|your|my|his|her"
                       r"|their|both|all|any|each|every|everything|what|whatever)\b)"
-                      rf".*?(?:\b{_A_VERB} (?:here|to me)\b|\b(?:here|to me) {_A_VERB}\b)")
+                      r"(?:(?!\b(?:that|which|what|whatever)\b).)*?"
+                      rf"(?:\b{_A_VERB} (?:here|to me)\b|\b(?:here|to me) {_A_VERB}\b)")
 # a new subject after it: "paste this in the shell and I will wait here"
 _PASTE_THEN = re.compile(r"\b(?:and|then|so|while) (?:i|we|they|he|she|it)\b")
 
@@ -773,7 +778,8 @@ def _paste_asked(spoken):
             *earlier, clause = _CLAUSE_END.split(s[:m.start()])
             words = [w for w in re.findall(r"[\w'’]+", clause)
                      if w not in _PASTE_LEAD and not w.isdigit()]
-            if words and (words[-1] not in _ASK_LEAD or _NOT_YOU.match(clause) or _NOT_TO.match(clause)):
+            if words and (words[-1] not in _ASK_LEAD or _NOT_YOU.match(clause)
+                          or _NOT_TO.match(clause) and _NOT_REACHES.search(clause)):
                 continue
             # "never, for any reason, paste it here"; "I ran it, and paste it here"
             if any((no := _NOT_TO.match(c)) and not c[no.end():].strip() for c in earlier):

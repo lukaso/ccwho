@@ -37,7 +37,7 @@ class Rex:
         self.stays_behind = self.no_window = self.late = False
         self.notices, self.away, self.now, self.permitted = set(), set(), 1000.0, True
         self.least_width, self.screens = 0, [(0, 0, 3000, 1800)]
-        self.looked, self.silent, self.surprise = 0, set(), False
+        self.looked, self.silent, self.surprise, self.by_shell = 0, set(), False, set()
         T, me = terms, self
         testkit.patch(case, T, "boot_id", lambda: me.boot)
         testkit.patch(case, T, "_frames", lambda pid: {w[0]: tuple(w[3]) for w in me.windows} if pid == me.app else {})
@@ -80,7 +80,9 @@ class Rex:
         if method == "block.method" and args["block_id"].removeprefix("pane of ") in self.silent:
             raise terms._RexSaid("Rex could not do it (exit 1)")
         if method == "block.method":
-            return {"title": self.sessions[args["session_id"]][1][args["block_id"].removeprefix("pane of ")]}
+            tab = args["block_id"].removeprefix("pane of ")
+            return {"title": self.sessions[args["session_id"]][1][tab],
+                    "owner": {"pid": 9, "name": "zsh" if tab in self.by_shell else "claude"}}
         if method == "client.list":
             return {"clients": [{"client_id": "mac", "info": {"kind": "app"}, "principal": {"pid": self.app}}]}
         if self.surprise and args.get("action") == "client.window.new":
@@ -105,7 +107,8 @@ class Rex:
         return [(w[0], self.name(w)) for w in self.windows if w[0] not in self.away]
 
     def name(self, w):          # with no title: the program and its folder
-        return f"{self.sessions[w[1]][1][w[2]] or 'Zsh ~/folder'} - {self.sessions[w[1]][0]}"
+        its = "" if w[2] in self.by_shell else self.sessions[w[1]][1][w[2]]
+        return f"{its or 'Zsh ~/folder'} - {self.sessions[w[1]][0]}"
 
     def elsewhere(self, end, aside):
         self.looked += 1
@@ -235,8 +238,13 @@ class TestTheListNotesRexsWindows(RexCase):
         self.note()
         self.assertFalse(os.path.exists(self.file) and self.noted())
 
-    def test_a_title_rex_does_not_use_gives_the_tab_its_session_has_in_front(self):
-        # a title that a shell set: Rex names the window after the folder
+    def test_a_title_that_a_shell_set_names_no_window(self):
+        self.rex.by_shell.add("t:1")
+        self.rex.opens("s:work", "t:1")
+        self.note()
+        self.assertEqual([w[:2] for w in self.noted()], [("s:work", "t:1")])
+
+    def test_a_name_that_fits_no_tab_gives_the_one_its_session_has_in_front(self):
         self.rex.opens("s:work", "t:1")
         testkit.patch(self, self.rex, "titles", lambda: [(101, "Program ~/folder - work")])
         self.note()

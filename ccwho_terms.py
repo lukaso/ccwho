@@ -1504,8 +1504,8 @@ class Rex(App):
                 its = None
                 with contextlib.suppress(_RexSaid):         # one that does not say hides no other
                     if tab.get("focused_block_id"):
-                        its = self._call(end, "block.method", {
-                            "session_id": sid, "block_id": tab["focused_block_id"], "method": "title"}).get("title")
+                        its = self._names_a_window(self._call(end, "block.method", {
+                            "session_id": sid, "block_id": tab["focused_block_id"], "method": "title"}))
                 if its == "":
                     untitled.setdefault(sid, []).append(tab["window_id"])
                 elif its and _unmarked(f"{its} - {session.get('label')}") == name:

@@ -1304,6 +1304,20 @@ class TestARequestToPasteItHereIsAnAsk(unittest.TestCase):
                      "I restarted it. Run this, and paste what it prints here.",
                      "Paste here what it prints.", "Paste output here.",
                      "Run it, then paste here.",
+                     # the third review: a rule too narrow hides a session
+                     "Paste errors here.", "Paste full output here.", "Run it and paste results here.",
+                     "Paste config.json here.", "Paste line 3 here.", "Paste me the output here.",
+                     "Paste in the output here.",
+                     "Create an OAuth client and paste the client ID here.",
+                     "Log in as the test user and paste the error here.",
+                     "Open the users page and paste the URL here.",
+                     "Run it without sudo and paste the output here.",
+                     "Run it again if it did not work and paste the output here.",
+                     "Run the command I gave you, and paste the output here.",
+                     "Open the client settings, and paste the ID here.",
+                     "Run it, then paste back here.", "Paste here when it is done.",
+                     "Paste what is here to me.",
+                     "Do not stop it, paste the output here.",
                      "I pushed it, so paste the output here."):
             with self.subTest(line):
                 self.assertEqual(ccwho.ask_line(line + "\n\nThe rest is done."), line)

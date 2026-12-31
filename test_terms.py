@@ -1081,6 +1081,14 @@ class TestARexWindowIsRaised(unittest.TestCase):
                 self.assertEqual((said, moved, seen.front),
                                  ("focused /dev/ttys058", ["session.focus_block", "open"], "out"))
 
+    def test_without_accessibility_rex_is_looked_at_when_each_call_is_slow(self):
+        # the time for it was used up before the first look (review 3)
+        for each in (0.1, 0.6, 0.9):
+            with self.subTest(each):
+                said, moved, took = self.slow(each, terms.JUMP_DEADLINE, None, windows=1)
+                self.assertEqual((said, moved), ("focused /dev/ttys058", list(TestAJumpToARexPane.MOVES)))
+                self.assertLessEqual(took, 15)
+
     def test_so_does_the_window_of_its_session(self):
         for each, deadline in ((0.9, terms.JUMP_DEADLINE), (0.75, terms.JUMP_DEADLINE), (0.6, 5.0)):
             with self.subTest(each):
@@ -1801,6 +1809,18 @@ class TestAJumpToARexPane(unittest.TestCase):
         said = terms.focus(terms.REX, "ttys058", 5.0)
         self.assertTrue(said.startswith(terms.WENT[1]), said)
         self.assertEqual((self.ends_on(), len(self.asked_for(calls))), ("block:b", 2))
+
+    def test_a_tab_rex_does_not_show_again_leaves_the_pane_watched(self):
+        # that ask is for a notice only (review 3)
+        testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
+        for bad in ((1, "", "no"), subprocess.TimeoutExpired("rex", 1)):
+            with self.subTest(bad):
+                calls = self.rex(windows=3, lands="block:c", gives_back=("block:c", 0.0, 1),
+                                 fail={"client.perform": bad},
+                                 seen=SeenWindows(out=["pane c - work", True], stays=True))
+                said = terms.focus(terms.REX, "ttys058", 5.0)
+                self.assertTrue(said.startswith(terms.WENT[1]), said)
+                self.assertEqual((self.ends_on(), len(self.asked_for(calls))), ("block:b", 2))
 
     def test_a_pane_rex_keeps_taking_the_focus_from_is_said(self):
         calls = self.rex(lands="block:c", gives_back=("block:c", 0.0, 99))

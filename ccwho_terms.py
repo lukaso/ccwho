@@ -1365,15 +1365,18 @@ class Rex(App):
                 # to go to another desktop takes 1.8 s, and Rex comes in front of the app
                 # you are in after `open` returns: the pane is watched after that
                 came = False
+                until = max(end - (0.2 if away else 1.0), time.monotonic() + REX_AFTER_A_LOOK)
                 if windows is not None:
-                    came = bool(self._soon(end - (0.2 if away else 1.0), lambda: (
+                    windows.end = max(end, until)
+                    came = bool(self._soon(until, lambda: (
                         (not window or windows.in_front(window)) and windows.leads()) or None))
                 else:
                     with contextlib.suppress(subprocess.TimeoutExpired):
-                        came = not self._not_in_front(apps, end - 1.0)
-                end = max(end, time.monotonic() + REX_AFTER_A_LOOK)
+                        came = not self._not_in_front(apps, until)
                 if window and not (came or away or asked):      # for its notice, which the hint is about
-                    self._show(client, sid, tab, end)
+                    with contextlib.suppress(_RexSaid, subprocess.TimeoutExpired):
+                        self._show(client, sid, tab, time.monotonic() + REX_AFTER_A_LOOK)
+                end = max(end, time.monotonic() + REX_AFTER_A_LOOK)
                 if not self._stays(sid, block_id, before, end):
                     return f"asked for {device} but landed on another pane"
                 if window:

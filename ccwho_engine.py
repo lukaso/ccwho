@@ -742,40 +742,43 @@ _PASTE_END = re.compile(r"[,;:!?…—–→]|\.(?!\S)|\s-\s")
 _PASTE_TO = re.compile(r"(?<!\w)(?:(?<!from )here|to me)(?!\w)")
 _PASTE_LEAD = {"please", "just", "also", "then", "now", "next", "first", "instead", "either",
                "otherwise"}
-# a whole word, never a part of a path (/Users/me)
-_NOT_YOU = re.compile(r"(?<![\w/])(?:i|we|they|he|she|users?|people|customers?|clients?|visitors?"
-                      r"|every(?:one|body)|any(?:one|body)|some(?:one|body))(?![\w/])")
-_NOT_TO = re.compile(r"\b(?:not|never|no need|without)\b|n['’]t\b")
+# These three turn a line away, each by how its clause begins, not by a word
+# somewhere in it: a request that is missed hides a session, a false one costs a
+# glance. Someone else pastes: "I ran it and paste", "users copy and paste".
+_NOT_YOU = re.compile(r"\W*(?:i|we|they|he|she|users|people|customers|clients|visitors|everyone)(?![\w/])")
+# "do not run it or paste it", not "run it without sudo and paste it"
+_NOT_TO = re.compile(r"\W*(?:(?:please|so|and|but|just|you) )*(?:(?:do|need|must|should|can)(?: ?not|n['’]t)"
+                     r"|can['’]t|never|not|no need)(?!\w)")
+# "paste" is a thing: "paste support here is done", "paste handling lives here" -
+# a verb beside the "here", and no word after "paste" that begins what is pasted
+_A_VERB = (r"(?:is|are|was|were|has|have|had|does|did|will|can|cannot|works?|worked|fails?|failed|lives?"
+           r"|breaks?|broke|happens?|happened|belongs?)")
+_A_PASTE = re.compile(r"(?!\s*(?:me |back |in )*(?:it|this|that|them|these|those|the|an?|its|your|my|his|her"
+                      r"|their|both|all|any|each|every|everything|what|whatever)\b)"
+                      rf".*?(?:\b{_A_VERB} (?:here|to me)\b|\b(?:here|to me) {_A_VERB}\b)")
 # a new subject after it: "paste this in the shell and I will wait here"
 _PASTE_THEN = re.compile(r"\b(?:and|then|so|while) (?:i|we|they|he|she|it)\b")
-# what is pasted: "paste support here is done" and "paste here is broken" name a thing
-_PASTED = re.compile(r"\s*(?:(?:here|back|only|just|to me)\s+)*(?:(?:it|this|that|them|these|those|the|a|an"
-                     r"|its|your|my|his|her|their|both|all|any|each|every|everything|what|whatever|one|two"
-                     r"|three|output|code)(?![\w-])|\d|[\w-]+['’]s\b)")
-_PASTE_ONLY = re.compile(r"\s*(?:here|(?:back )?to me)\s*\Z")
 
 
 def _paste_asked(spoken):
     """Does this lower-case line tell you to paste something here? "Paste" starts
-    its clause, or an "and" joins it to one with no other subject and no "not";
-    what to paste follows, and the same clause says "here" or "to me"."""
+    its clause, or an "and" joins it to one that is told to you; and the same
+    clause says "here" or "to me"."""
     for s in _SENTENCE_GAP.split(spoken):
         for m in _PASTE.finditer(s):
             rest = _PASTE_END.split(s[m.end():])[0]
             to = _PASTE_TO.search(rest)
-            if (not to or _PASTE_THEN.search(rest[:to.start()])
-                    or not (_PASTED.match(rest) or _PASTE_ONLY.match(rest))):
+            if not to or _PASTE_THEN.search(rest[:to.start()]) or _A_PASTE.match(rest):
                 continue
-            clauses = _CLAUSE_END.split(s[:m.start()])
-            clause, earlier = clauses[-1], [c.strip() for c in clauses[:-1]]
+            *earlier, clause = _CLAUSE_END.split(s[:m.start()])
             words = [w for w in re.findall(r"[\w'’]+", clause)
                      if w not in _PASTE_LEAD and not w.isdigit()]
-            if words and (words[-1] not in _ASK_LEAD or _NOT_YOU.search(clause) or _NOT_TO.search(clause)):
+            if words and (words[-1] not in _ASK_LEAD or _NOT_YOU.match(clause) or _NOT_TO.match(clause)):
                 continue
             # "never, for any reason, paste it here"; "I ran it, and paste it here"
-            if any(re.fullmatch(r"(?:please )?(?:never|not|do not|don['’]t)", c) for c in earlier):
+            if any((no := _NOT_TO.match(c)) and not c[no.end():].strip() for c in earlier):
                 continue
-            if words in (["and"], ["or"]) and earlier and _NOT_YOU.search(earlier[-1]):
+            if words in (["and"], ["or"]) and earlier and _NOT_YOU.match(earlier[-1]):
                 continue
             return True
     return False

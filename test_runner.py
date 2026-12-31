@@ -10657,8 +10657,8 @@ class TestEveryCommandSpeaksTheSameWay(unittest.TestCase):
         return rc, out.getvalue(), err.getvalue()
 
     def test_no_error_line_says_only_ccwho(self):
-        # a bare "ccwho:" is bare ccwho's own (main, run_ui): every command
-        # names itself
+        # a bare "ccwho:" is bare ccwho's own (main, live_list, run_ui): every
+        # command names itself
         import ast
         import inspect
         said = []
@@ -10668,7 +10668,7 @@ class TestEveryCommandSpeaksTheSameWay(unittest.TestCase):
                          if isinstance(sub, ast.Constant) and isinstance(sub.value, str)
                          and sub.value.lstrip().startswith("ccwho: ")]
         self.assertTrue(said, "the scan found nothing: it is broken")
-        self.assertEqual(sorted(set(said) - {"main", "run_ui"}), [])
+        self.assertEqual(sorted(set(said) - {"main", "live_list", "run_ui"}), [])
 
     def test_a_ctrl_c_names_its_command(self):
         for argv, attr in ((["open", "x"], "open_session"), (["restore"], "restore")):

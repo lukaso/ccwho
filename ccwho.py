@@ -1442,6 +1442,7 @@ def doctor_banner_cached(state, now=None):
     return line
 
 
+REX_LOOK = 5.0          # what Rex and macOS may take to say which of its windows are open
 KEEP_LOG_LINES = int(os.environ.get("CCWHO_KEEP_LOG_LINES", "1000"))
 LOG_TRIM_EVERY = 86400.0        # once a day: 96 runs a day need not each rewrite it
 
@@ -5150,6 +5151,23 @@ def _arg(argv, flag, default):
     return default
 
 
+def restore_all(argv):
+    """`ccwho restore`, and with --open Rex's windows after the sessions: Rex's server
+    brings its tabs back, and its app opens one window. Only when some were noted."""
+    rc = restore(argv)
+    rex = engine.terms.REX
+    if "--open" in argv and rc != 2 and rex.windows_noted():
+        rex.note_windows(REX_LOOK)              # no list may have run since the restart
+        if rex.windows_missing():
+            opened, why = rex.windows_back()
+            if opened:
+                print(f"opened {opened} Rex window(s) again")
+            if why:
+                print(f"ccwho restore: {why}", file=sys.stderr)
+                rc = rc or 1
+    return rc
+
+
 def _interruptible(command, args, name):
     """A command that may send a launch (open, restore): Ctrl-C ends it with
     exit 130 and a line, no traceback - one that came once a send began (in
@@ -5190,7 +5208,7 @@ def main(argv=None):
         maybe_trim_log()          # after, so the save's own output is in what we bound
         return rc
     if argv and argv[0] == "restore":
-        return _interruptible(restore, argv[1:], "restore")
+        return _interruptible(restore_all, argv[1:], "restore")
     if argv and argv[0] == "ls":
         return ls(argv[1:])
     if argv and argv[0] == "ps":

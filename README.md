@@ -133,6 +133,13 @@ on it. So ccwho reopens no session for 60 seconds after Rex's server starts, and
 one it last saved in Rex alone while Rex does not run. It says what to do, and how long
 to wait. After that, `ccwho restore --open` opens the ones Rex did not bring back.
 
+**Rex brings back your tabs and panes, but opens one window.** So the list notes each
+Rex window as you work: which tab it shows, and where it is. After a restart it says how
+many are missing, and `ccwho restore --windows` opens those again, each with its tab, in
+its place. `ccwho restore --open` does it after the sessions. It closes and moves no
+window that is there. Rex decides the width in the end. Both need Remote Control and
+Accessibility, as below. The notes are in `~/.ccwho/rex-windows.json`.
+
 **Known limits.**
 
 - After a restart, open Rex before you restore. A session you moved into Rex after the
@@ -783,6 +790,7 @@ ccwho restore              # ...what was open, about what, how to reopen it
 ccwho restore --open       # ...actually reopen them, in their old panes where iTerm2 restored them
 ccwho restore --check      # would it restore? run this BEFORE you reboot
 ccwho restore --list       # every saved manifest and what it holds
+ccwho restore --windows    # open Rex's windows again, each with its tab
 ccwho restore --from PATH  # an older manifest
 ccwho open <session>       # focus that session, or reopen it if its window is gone
 ```

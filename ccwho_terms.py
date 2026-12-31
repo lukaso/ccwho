@@ -1423,10 +1423,11 @@ class Rex(App):
         with contextlib.suppress(Exception):
             app = min(self.pids_in(parse_procs(app_snapshot(deadline))), default=None)
             if app is not None:
-                with app_windows(app, time.monotonic() + deadline) as windows:
+                end = time.monotonic() + deadline
+                with app_windows(app, end) as windows:
                     if windows is not None:
                         _note_tabs(app, self._names(windows))
-                        self._note_windows(app, windows, windows.end)
+                        self._note_windows(app, windows, end)
 
     def note_windows(self, deadline):
         """Note Rex's windows, to open them again after a restart (windows_back)."""
@@ -1471,6 +1472,8 @@ class Rex(App):
                 elif now - w.get("gone", now) <= REX_WINDOW_GONE:
                     seen.append({"gone": now, **w})
         book["windows"] = seen
+        if not _missing(book):
+            book["before"] = []         # all back: one that closes from now on, you closed
         if book != was:
             with contextlib.suppress(OSError, ValueError):
                 _write_beside(windows_path(), book)
@@ -1488,11 +1491,13 @@ class Rex(App):
             sid = session["session_id"]
             views[sid] = view = self._call(end, "session.view", {"session_id": sid})
             for tab in view.get("windows") or []:
-                its = tab.get("focused_block_id") and self._name(session, tab["focused_block_id"], end)
-                if its == name:
-                    found.append((session, tab["window_id"]))
-                elif its == "":
+                its = self._call(end, "block.method", {
+                    "session_id": sid, "block_id": tab["focused_block_id"], "method": "title"}).get(
+                        "title") if tab.get("focused_block_id") else None
+                if its == "":
                     untitled.setdefault(sid, []).append(tab["window_id"])
+                elif its and _unmarked(f"{its} - {session.get('label')}") == name:
+                    found.append((session, tab["window_id"]))
         if len({s["session_id"] for s, _tab in found or [(s, "") for s in fits]}) != 1:
             return None
         session, tab = found[0] if found else (fits[0], None)
@@ -1501,9 +1506,15 @@ class Rex(App):
             tab = bare[0] if len(bare) == 1 else views[session["session_id"]].get("active_window_id") or ""
         return {"name": name, "session": session["session_id"], "label": session["label"], "tab": tab}
 
+    def windows_noted(self):
+        book = _windows_noted()
+        return bool(book["windows"] or book["before"])
+
     def windows_missing(self):
-        """How many windows were open before the restart and are not now, as noted."""
-        return len(_missing(_windows_noted()))
+        """How many windows were open before the restart and are not now, as noted -
+        none once you have worked long enough without them."""
+        book = _windows_noted()
+        return len(_missing(book)) if 0 <= time.time() - book["since"] < REX_STILL_WANTED else 0
 
     def windows_back(self, deadline=REX_WINDOWS_BACK):
         """Open the windows that Rex had before the restart and that are missing: (how

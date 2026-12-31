@@ -3740,7 +3740,7 @@ class Collector:
             return Fleet([], False, "", f"could not read the fleet ({type(ex).__name__})",
                          secure=self.secure_input(), doctor=self.doctor())
         self.release(rows, seen_at, seen_mono)
-        self.note_tabs(rows)
+        missing = self.note_tabs(rows)
         # The scan's own answer to the cheap question, so the next cheap check
         # does not see a changed world and scan all over again.
         if status.get("watch") is not None:
@@ -3751,7 +3751,8 @@ class Collector:
         return Fleet(rows, status.get("source_ok", False),
                      time.strftime("%H:%M:%S"), trouble, procs=procs,
                      secure=self.secure_input(), usage=self.usage(rows, procs),
-                     doctor=self.doctor(), compact=self.compact_at_limit())
+                     doctor="\n⚠ ".join(filter(None, (self.doctor(), missing))),
+                     compact=self.compact_at_limit())
 
     def release(self, rows, seen_at, seen_mono=None):
         """The sessions on the list let go of their launch claims (ccwho's
@@ -3764,13 +3765,19 @@ class Collector:
             pass
 
     def note_tabs(self, rows):
-        """Which of Rex's windows shows which tab, for the next jump
-        (ccwho_terms._note_tabs). Never the reason the list goes down."""
+        """Which of Rex's windows shows which tab, for the next jump and the next
+        restart (ccwho_terms._note_tabs, _note_windows): what to say of those that the
+        last one closed, or "". Never the reason the list goes down."""
         try:
             if any(row.get("terminal") == engine.terms.REX.key for row in rows):
                 engine.terms.REX.note_tabs(NOTE_TABS_FOR)
+                missing = engine.terms.REX.windows_missing()
+                if missing:
+                    return (f"{missing} Rex window{'s are' if missing > 1 else ' is'} not open again"
+                            " - ccwho restore --windows")
         except Exception:                            # an engine of before has none
             pass
+        return ""
 
     def usage(self, rows, procs=None):
         """The usage snapshot, on this collecting thread; "unknown" when it

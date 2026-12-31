@@ -759,6 +759,20 @@ class TestTheListNotesRexsWindows(unittest.TestCase):
         self.assertEqual(len(noted), 1)
         self.assertLessEqual(noted[0], 2.0)
 
+    def test_windows_that_did_not_come_back_are_said_with_the_command(self):
+        its = dict(row("11111111-1111-4111-8111-111111111111"), terminal="rex")
+        for missing, says in ((3, "3 Rex windows are not open again - ccwho restore --windows"),
+                              (1, "1 Rex window is not open again - ccwho restore --windows"), (0, "")):
+            with mock.patch.object(ui.engine.terms.REX, "windows_missing", lambda: missing):
+                self.assertEqual(self.scan(its)[0].doctor, says)
+
+    def test_it_does_not_hide_what_doctor_says(self):
+        its = dict(row("11111111-1111-4111-8111-111111111111"), terminal="rex")
+        with mock.patch.object(ui.engine.terms.REX, "windows_missing", lambda: 2), \
+                mock.patch.object(ui.Collector, "doctor", lambda self: "no save job"):
+            self.assertEqual(self.scan(its)[0].doctor,
+                             "no save job\n⚠ 2 Rex windows are not open again - ccwho restore --windows")
+
     def test_with_no_session_in_rex_nothing_is_asked(self):                 # control
         for rows in ((), (dict(row("11111111-1111-4111-8111-111111111111"), terminal="iterm2"), dict(row("22222222-2222-4222-8222-222222222222")))):
             self.assertEqual(self.scan(*rows)[1], [])

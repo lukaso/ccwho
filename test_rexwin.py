@@ -111,6 +111,8 @@ class RexCase(unittest.TestCase):
     SESSIONS = {"s:work": ("work", {"t:1": "alpha", "t:2": "beta"}), "s:home": ("home", {"t:3": "gamma"})}
 
     def setUp(self):
+        global terms
+        terms = engine.terms            # another test may have loaded it again
         self.home = tempfile.mkdtemp()
         testkit.patch(self, terms, "tabs_path", lambda: os.path.join(self.home, "rex-tabs.json"))
         self.rex = Rex(self, json.loads(json.dumps(self.SESSIONS)))
@@ -421,7 +423,82 @@ class TestRexsWindowsAreOpenAgain(RexCase):
         self.assertEqual(terms.REX.windows_missing(), 0)
 
 
+    def test_the_list_says_it_for_an_hour_and_the_command_still_works_after(self):
+        self.three()
+        self.rex.restarts()
+        self.note()
+        self.assertEqual(terms.REX.windows_missing(), 3)
+        self.rex.now += terms.REX_STILL_WANTED + 1
+        self.assertEqual(terms.REX.windows_missing(), 0)
+        self.assertEqual(self.back(), (3, ""))
+
+    def test_once_they_were_all_there_closing_one_is_your_choice(self):
+        # you opened them again yourself, or a later Rex does
+        self.three()
+        self.rex.restarts()
+        for session, tab in (("s:home", "t:3"), ("s:work", "t:1"), ("s:work", "t:2")):
+            self.rex.opens(session, tab)
+        self.note()
+        self.rex.windows.pop()
+        self.note()
+        self.note(after=terms.REX_WINDOW_GONE + 1)
+        self.assertEqual((terms.REX.windows_missing(), self.back()), (0, (0, "")))
+
+    def test_the_scan_s_note_of_the_tabs_notes_the_windows_too(self):
+        self.rex.opens("s:work", "t:1")
+        testkit.patch(self, terms, "app_snapshot", lambda *a, **k: "")
+        testkit.patch(self, terms, "parse_procs", lambda _text: {self.rex.app: ("", os.getuid(), "Rex")})
+        terms.REX.note_tabs(5.0)
+        self.assertEqual([w[:2] for w in self.noted()], [("s:work", "t:1")])
+
+
+class TestRestoreOpenBringsTheWindowsToo(RexCase):
+    def restore(self, *argv, rc=0):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(runner, "restore", lambda argv: print("sessions") or rc), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = runner.restore_all(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def before_a_restart(self):
+        self.rex.opens("s:home", "t:3")
+        self.rex.opens("s:work", "t:1")
+        self.note()
+        self.rex.restarts()
+
+    def test_with_open_they_are_back_after_the_sessions(self):
+        self.before_a_restart()                 # and no list ran since
+        self.assertEqual(self.restore("--open"), (0, "sessions\nopened 2 Rex window(s) again\n", ""))
+        self.assertEqual(len(self.rex.windows), 2)
+
+    def test_the_sessions_code_stands_and_a_miss_is_said(self):
+        self.before_a_restart()
+        self.rex.no_window = True
+        code, out, err = self.restore("--open", rc=4)
+        self.assertEqual((code, out, err), (4, "sessions\n", "ccwho restore: Rex opened no new window\n"))
+        self.assertEqual(self.restore("--open")[0], 1)
+
+    def test_no_other_mode_moves_a_window(self):
+        self.before_a_restart()
+        for argv in ((), ("--check",), ("--list",)):
+            self.assertEqual(self.restore(*argv), (0, "sessions\n", ""))
+        self.assertEqual(self.rex.windows, [])
+
+    def test_with_none_missing_or_none_noted_or_no_rex_it_says_nothing(self):
+        self.assertEqual(self.restore("--open"), (0, "sessions\n", ""))
+        self.assertEqual(self.rex.asked, [])                    # who has no Rex pays nothing
+        self.rex.opens("s:home", "t:3")
+        self.note()
+        self.assertEqual(self.restore("--open"), (0, "sessions\n", ""))
+        testkit.patch(self, terms.REX, "_processes", lambda end: ({}, []))
+        self.assertEqual(self.restore("--open"), (0, "sessions\n", ""))
+
+
 class TestTheCommand(unittest.TestCase):
+    def setUp(self):
+        global terms
+        terms = engine.terms
+
     def run_it(self, says, *argv):
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.object(terms.REX, "windows_back", lambda *a: says), \

@@ -63,7 +63,7 @@ class Rex:
         return [(w[1], w[2], tuple(w[3])) for w in reversed(self.windows)]
 
     def restarts(self, app=None, boot="boot-2"):
-        self.app, self.boot, self.windows = app or self.app, boot, []
+        self.app, self.boot, self.windows, self.next = app or self.app, boot, [], 100     # its numbers begin again
 
     # its server
     def call(self, end, method, args=None):
@@ -263,6 +263,15 @@ class TestTheListNotesRexsWindows(RexCase):
         self.rex.windows[0][2] = self.rex.front["s:work"] = "t:2"
         self.note()
         self.assertEqual({w[1] for w in self.noted()}, {"t:4", "t:2"})
+
+    def test_a_tab_of_the_same_name_that_you_go_to_is_noted(self):
+        self.rex.sessions["s:work"][1].update({"t:1": "", "t:2": ""})
+        self.rex.front["s:work"] = "t:1"
+        self.rex.opens("s:work", "t:1")
+        self.note()
+        self.rex.windows[0][2] = self.rex.front["s:work"] = "t:2"
+        self.note()
+        self.assertEqual([w[1] for w in self.noted()], ["t:2"])
 
     def test_two_sessions_a_name_fits_are_told_apart_by_the_tab_s_title(self):
         self.rex.sessions["s:mine"] = ("my - work", {"t:9": "delta"})
@@ -595,12 +604,104 @@ class TestRexsWindowsAreOpenAgain(RexCase):
         self.three()
         self.rex.restarts()
         self.rex.opens("s:home", "t:3", self.A)
-        for session, tab in (("s:work", "t:1"), ("s:work", "t:2"), ("s:home", "t:3")):
+        for session, tab in (("s:work", "t:1"), ("s:work", "t:2")):
             self.note()
             self.rex.windows[0][1:3] = [session, tab]
         self.note()
         self.assertEqual(terms.REX.windows_missing(), 2)
         self.assertEqual(self.back(), (2, ""))
+        self.assertEqual(sorted(w[1] for w in self.rex.shown()), ["t:1", "t:2", "t:3"])
+
+    def test_once_all_were_back_another_tab_in_one_is_no_miss(self):
+        for session, tab, _frame in self.three() and (self.rex.restarts() or self.three()):
+            self.assertIn((session, tab), [w[:2] for w in self.noted()])
+        self.rex.sessions["s:work"][1]["t:9"] = "new"
+        self.rex.windows[1][2] = "t:9"
+        self.note()
+        self.assertEqual((terms.REX.windows_missing(), self.back()), (0, (0, "")))
+
+    def test_the_window_rex_opens_is_one_of_them_whatever_you_go_to_in_it(self):
+        self.rex.sessions["s:work"][1]["t:9"] = "new"
+        for before, noted in ((1, False), (1, True), (2, False), (2, True), (3, True)):
+            with self.subTest(before=before, noted=noted):
+                self.rex.restarts(boot=f"of {before} {noted}")
+                with contextlib.suppress(OSError):
+                    os.unlink(self.file)
+                self.three()
+                del self.rex.windows[before:]
+                self.note()
+                self.note(after=terms.REX_WINDOW_GONE + 1)
+                was = {w[1] for w in self.noted()}
+                self.rex.restarts(boot=f"after {before} {noted}")
+                self.rex.opens("s:work", "t:2", self.C)
+                if noted:
+                    self.note()
+                self.rex.windows[0][1:3] = ["s:work", "t:9"]
+                self.note()
+                self.assertEqual(terms.REX.windows_missing(), before - 1)
+                self.assertEqual(self.back(), (before - 1, ""))
+                self.assertEqual(len(self.rex.windows), before)
+                if noted:                       # else nobody knows which of them it was
+                    self.assertEqual({w[1] for w in self.rex.shown()}, was - {"t:2"} | {"t:9"})
+
+    def test_another_window_that_you_open_costs_none_of_them(self):
+        self.three()
+        self.rex.restarts()
+        self.rex.opens("s:home", "t:3", self.A)
+        self.rex.sessions["s:home"][1]["t:9"] = "new"
+        self.rex.opens("s:home", "t:9")
+        self.note()
+        self.assertEqual(self.back(), (2, ""))
+        self.assertEqual(sorted(w[1] for w in self.rex.shown()), ["t:1", "t:2", "t:3", "t:9"])
+
+    def test_tabs_of_one_name_are_told_apart_when_the_command_runs(self):
+        self.bare()
+        self.rex.opens("s:work", "t:3")
+        self.rex.front["s:work"] = "t:3"
+        self.note()
+        self.rex.windows[0][2] = self.rex.front["s:work"] = "t:4"
+        self.assertEqual(self.back(), (2, ""))
+        self.assertEqual(sorted(w[1] for w in self.rex.shown()), ["t:3", "t:4", "t:5"])
+
+    def test_one_you_closed_stays_closed_after_the_next_restart_too(self):
+        self.three()
+        self.rex.restarts()
+        self.rex.opens("s:home", "t:3", self.A)
+        self.rex.opens("s:work", "t:1", self.B)         # and t:2 is still missing
+        self.note()
+        self.rex.windows.pop(0)
+        self.note()
+        self.note(after=terms.REX_WINDOW_GONE + 1)
+        self.rex.restarts(boot="boot-3")
+        self.rex.sessions["s:home"][1]["t:9"] = "new"
+        self.rex.opens("s:home", "t:3", self.A)
+        self.rex.opens("s:home", "t:9", self.B)         # it has the number of the one you closed
+        self.note()
+        self.assertEqual(terms.REX.windows_missing(), 1)
+        self.assertEqual(self.back(), (1, ""))
+        self.assertEqual(sorted(w[1] for w in self.rex.shown()), ["t:2", "t:3", "t:9"])
+
+    def test_it_stands_for_one_of_its_own_session(self):
+        self.rex.sessions["s:work"][1]["t:9"] = "new"
+        self.rex.opens("s:home", "t:3", self.A)
+        self.rex.opens("s:work", "t:1", self.B)
+        self.note()
+        self.rex.restarts()
+        self.rex.opens("s:work", "t:9")
+        self.assertEqual(self.back(), (1, ""))
+        self.assertEqual(sorted(w[1] for w in self.rex.shown()), ["t:3", "t:9"])
+
+    def test_with_that_window_closed_no_other_stands_for_one(self):
+        self.three()
+        self.rex.restarts()
+        self.rex.opens("s:home", "t:3", self.A)
+        self.rex.sessions["s:home"][1]["t:9"] = "new"
+        self.rex.opens("s:home", "t:9")
+        self.note()
+        self.rex.windows.pop()
+        self.note()
+        self.note(after=terms.REX_WINDOW_GONE + 1)
+        self.assertEqual(terms.REX.windows_missing(), 2)
 
     def test_a_book_that_cannot_be_written_stops_no_window(self):
         self.three()

@@ -136,7 +136,7 @@ to wait. After that, `ccwho restore --open` opens the ones Rex did not bring bac
 **Rex brings back your tabs and panes, but opens one window.** So the list notes each
 Rex window as you work: which tab it shows, and where it is. After a restart it says how
 many are missing, and `ccwho restore --windows` opens those again, each with its tab, in
-its place. `ccwho restore --open` does it after the sessions. It closes and moves no
+its place. The list says it once a session runs in Rex again. `ccwho restore --open` does it after the sessions. It closes and moves no
 window that is there. Rex decides the width in the end. Both need Remote Control and
 Accessibility, as below. The notes are in `~/.ccwho/rex-windows.json`.
 

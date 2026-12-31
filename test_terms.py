@@ -1830,6 +1830,50 @@ class TestAJumpToARexPane(unittest.TestCase):
         self.assertIs(terms.REX.hide_quick("block:q", 5.0), True)
         self.assertEqual(looks.count(True), 4)
 
+    def slow_quick(self, each, toggle=None, goes=True):
+        """hide_quick, with the time q gives it, where ps and each call of Rex's
+        tool take `each` seconds, the one that hides it `toggle`; the window is off
+        the screen from that ask on if it `goes`: (its answer, the toggles, seconds)."""
+        now, asked = [100.0], []
+
+        def clock(timeout):
+            takes = toggle if toggle is not None and len(self.calls) and self.calls[-1][0] == "client.list" else each
+            if takes is toggle:
+                asked.append(1)
+            now[0] += min(takes, timeout)
+            if takes > timeout:
+                raise subprocess.TimeoutExpired("rex", timeout)
+        self.calls = self.rex(clock=clock)
+        testkit.patch(self, engine.terms, "time", mock.Mock(
+            monotonic=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s)))
+        panel = [(510, 3, 1600.0, 885.0)]
+        testkit.patch(self, engine.terms, "_all_windows", lambda on_screen_only=False:
+                      [] if on_screen_only and goes and (asked or self.moved(self.calls)) else panel)
+        said = terms.REX.hide_quick("block:q", terms.HIDE_QUICK)
+        return said, len(asked) or len(self.moved(self.calls)), now[0] - 100
+
+    def test_a_busy_mac_hides_it_too(self):
+        # each call of Rex's tool took up to 0.9 s, and there are five steps (review)
+        for each in (0.1, 0.9, 1.2):
+            said, toggles, took = self.slow_quick(each)
+            self.assertEqual((said, toggles), (True, 1), each)
+        said, toggles, took = self.slow_quick(60)
+        self.assertEqual((said, toggles), (False, 0))
+        self.assertLessEqual(took, 8)
+
+    def test_a_toggle_with_no_answer_is_judged_by_the_screen(self):
+        for goes in (True, False):
+            said, toggles, took = self.slow_quick(0.1, toggle=60, goes=goes)
+            self.assertEqual((said, toggles), (goes, 1))
+            self.assertLessEqual(took, 8)
+
+    def test_ctrl_q_before_the_toggle_leaves_it_where_it_is(self):
+        for wanted, moved in ((False, []), (True, [("client.perform", self.TOGGLED)])):
+            calls = self.rex()
+            testkit.patch(self, engine.terms, "_all_windows", lambda on_screen_only=False: None)
+            self.assertIs(terms.REX.hide_quick("block:q", 5.0, lambda: wanted), wanted)
+            self.assertEqual(self.moved(calls), moved)
+
     def test_whether_it_is_on_the_screen(self):
         panel, app = (510, 3, 1600.0, 885.0), (510, 0, 1446.0, 851.0)
         for on_screen, shown in (([panel, app], True), ([app], False), (None, False)):

@@ -1109,9 +1109,6 @@ class SearchBox(Input):
         self.app.paint_frame()
 
 
-HIDE_WAIT = 3.0             # seconds Rex gets to hide its quick terminal
-
-
 class CcwhoUi(App):
     """The screen. Everything it knows comes from a Fleet snapshot."""
 
@@ -1241,6 +1238,7 @@ class CcwhoUi(App):
         self.names_here = None
         self.usage_lit = None       # the account of the usage line under the mouse
         self.hiding = False         # q is hiding Rex's quick terminal
+        self.to_shell = False       # ... and ctrl+q came since
         # the last press of the mouse: where, when, and the screen that the
         # first press at that place was made on (second_press)
         self.press_last = None
@@ -3600,14 +3598,18 @@ class CcwhoUi(App):
             def hide():
                 hidden = False
                 try:
-                    hidden = engine.terms.REX.hide_quick(pane, HIDE_WAIT)
+                    hidden = engine.terms.REX.hide_quick(
+                        pane, engine.terms.HIDE_QUICK, lambda: not self.to_shell)
                 finally:
                     self.call_from_thread(self.exit, "hidden" if hidden else None)
             # not a worker: the end of the list would wait for it
             threading.Thread(target=hide, name="ccwho-hide", daemon=True).start()
 
     def action_quit_to_shell(self):
-        self.exit(result="shell")
+        # after q its thread ends the list: the shell in a hidden window is no use
+        self.to_shell = True
+        if not self.hiding:
+            self.exit(result="shell")
 
     @on(Input.Changed, "#search")
     def searched(self, event):

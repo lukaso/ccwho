@@ -815,6 +815,7 @@ REX_FINISH = 4.0
 # there: the pane asked for is watched this long, and asked for again
 REX_STAYS = 0.5
 REX_HIDES = 1.0                 # its quick terminal is off the screen by then
+HIDE_QUICK = 5.0                # to find out that a pane is the quick terminal's: four steps
 REX_ASK_AGAIN = 0.2             # between two asks: its window takes a moment to settle
 # of that, what a second look for the window leaves: to bring the app, and look
 REX_AFTER_A_LOOK = 2.0
@@ -1171,10 +1172,12 @@ class Rex(App):
         return [(w, name[:-len(ending)]) for w, name in there
                 if name.endswith(ending) and windows.shows_a_terminal(w)]
 
-    def hide_quick(self, block, deadline):
+    def hide_quick(self, block, deadline, wanted=lambda: True):
         """Hide the quick terminal, if this pane is the only one in it: True
         once it is hidden. The one action Rex has for it shows it when it is
-        hidden, and you may have hidden it since: macOS is asked just before."""
+        hidden, and you may have hidden it since: macOS is asked just before, and
+        `wanted()`. That action has its own time, and with no answer to it - Rex may
+        have done it - macOS says what came of it."""
         def go(end):
             said = self._call(end, "target.resolve", {"kinds": ["session"], "queries": [block]})
             its = next((r["target"] for r in said.get("results") or [] if r.get("target")), {})
@@ -1186,12 +1189,20 @@ class Rex(App):
             table, _rows = self._processes(end)
             client = self._app_client(table, end)
             apps = self.pids_in(table)
-            if self._quick_in(_all_windows(on_screen_only=True), apps) or not self._quick_in(_all_windows(), apps):
-                self._call(end, "client.perform", {"client_id": client, "action": "client.quick_terminal.toggle"})
-                until = min(end, time.monotonic() + REX_HIDES)      # it may take some frames
-                while self._quick_in(_all_windows(on_screen_only=True), apps) and time.monotonic() < until:
-                    time.sleep(0.05)
-            return True
+            known = self._quick_in(_all_windows(), apps)
+            if not wanted():
+                return False
+            if known and not self._quick_in(_all_windows(on_screen_only=True), apps):
+                return True
+            answered = False
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                self._call(time.monotonic() + REX_AFTER_A_LOOK, "client.perform",
+                           {"client_id": client, "action": "client.quick_terminal.toggle"})
+                answered = True
+            until = time.monotonic() + REX_HIDES        # it may take some frames
+            while (shown := self._quick_in(_all_windows(on_screen_only=True), apps)) and time.monotonic() < until:
+                time.sleep(0.05)
+            return answered or known and not shown
         return bool(self._within(deadline, go)[0])
 
     def quick_is_shown(self, deadline):

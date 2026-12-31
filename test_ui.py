@@ -935,7 +935,7 @@ class TestCtrlQIsTheWayToTheShell(UiTest):
         self.assertEqual(await self.ends("ctrl+q", box=True), "shell")
         self.assertIsNone(await self.ends("q"))
 
-    def quits(self, pane, hides=True, scan=0.0, key="q"):
+    def quits(self, pane, hides=True, scan=0.0, key="q", then="", after=0.0):
         """(exit code, the panes hidden, seconds from the key to that, and to the
         end) of a real list that gets `key` while a scan of `scan` seconds is out."""
         import os
@@ -951,7 +951,10 @@ class TestCtrlQIsTheWayToTheShell(UiTest):
                 if out.is_set() and "key" not in at:
                     at["key"] = time.monotonic()
                     self.simulate_key(key)
-                    self.simulate_key(key)      # a second one changes nothing
+                    if after:
+                        self.set_timer(after, lambda: self.simulate_key(then))
+                    else:
+                        self.simulate_key(then or key)      # a second one changes nothing
 
         class Scans(FakeCollector):
             def fleet(self, *args, **kw):
@@ -959,7 +962,11 @@ class TestCtrlQIsTheWayToTheShell(UiTest):
                 time.sleep(scan)
                 return super().fleet(*args, **kw)
 
-        def hide(block, deadline):
+        def hide(block, deadline, wanted):
+            if then:
+                time.sleep(0.6)                 # Rex is slow: the second key comes first
+                if hides == "asked":
+                    return wanted()
             hid.append(block)
             at["hid"] = time.monotonic()
             return hides
@@ -973,6 +980,13 @@ class TestCtrlQIsTheWayToTheShell(UiTest):
         self.assertEqual(self.quits("block:q", hides=False)[:2], (0, ["block:q"]))
         self.assertEqual(self.quits("")[:2], (0, []))
         self.assertEqual(self.quits("block:q", key="ctrl+q")[:2], (0, []))
+
+    def test_ctrl_q_after_q_never_leaves_the_shell_in_a_hidden_window(self):
+        # it is asked for just before Rex hides it; once it is hidden, it is waited in
+        self.assertEqual(self.quits("block:q", hides="asked", then="ctrl+q", after=0.1)[0], 0)
+        self.assertEqual(self.quits("block:q", hides=True, then="ctrl+q", after=0.1)[0], 44)
+        # with no time between them Textual takes ctrl+q first: q hides nothing then
+        self.assertEqual(self.quits("block:q", hides=True, then="ctrl+q", scan=1.5)[:2], (0, []))
 
     def test_a_scan_that_is_out_does_not_hold_the_window(self):
         # it holds the end of this process: up to 11 s (measured 2026-12-31)

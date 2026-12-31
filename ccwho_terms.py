@@ -1295,36 +1295,46 @@ class Rex(App):
         """Note which tab each of Rex's windows shows now. The list does it with each
         scan: you change tabs in Rex too. Rex is not asked; macOS is, for the names."""
         with contextlib.suppress(Exception):
-            app = min(self.pids_in(parse_procs(app_snapshot())), default=None)
+            app = min(self.pids_in(parse_procs(app_snapshot(deadline))), default=None)
             if app is not None:
                 with app_windows(app, time.monotonic() + deadline) as windows:
                     if windows is not None:
                         _note_tabs(app, self._names(windows))
 
-    def _come_up(self, client, windows, session, last, end):
-        """Bring up the window a tab of the session is to be shown in: Rex shows it in
-        the window that is in front, in place of what is there, and from its quick
-        terminal it showed none (2026-12-30). It is the window with the number `last`,
-        where the tab was last open, while that has the session and a terminal; else
-        the one of the session in front, whichever of its tabs it shows."""
+    def _where(self, windows, session, last, sessions, end):
+        """The window a tab of the session that none shows is to be shown in: the one
+        with the number `last`, where it was last open, while that has the session; else
+        the one of the session in front, whichever of its tabs it shows. None: it has
+        none. One that may be another session's is never taken for `last`, and else only
+        when there is no other: "x - my - work" is a tab of "work", or of "my - work"."""
+        its = session.get("label")
+        labels = [s.get("label") for s in sessions or []]
+
+        def surely(name):
+            whole = f"{name} - {its}"
+            return labels.count(its) == 1 and not any(whole.endswith(f" - {of}") for of in labels if of != its)
+
         def was_there(shown):
-            return [pair for pair in shown if last is not None and windows.number(pair[0]) == last]
+            return [w for w, name in shown if last is not None and surely(name) and windows.number(w) == last]
         shown = self._of_session(windows, session, windows.titles())
         if not shown or last is not None and not was_there(shown):
             shown += self._of_session(windows, session, windows.elsewhere(end, self.quick_session))
-        if shown:
-            window = (was_there(shown) or shown)[0][0]
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                self._refused(client, end)
-            windows.bring_up(window)
-            self._soon(end, lambda: windows.in_front(window) or None)
-            return window
-        return None
+        return next(iter(was_there(shown) + [w for w, name in shown if surely(name)] + [w for w, _name in shown]), None)
 
-    def _window(self, windows, session, tab, block_id, end):
+    def _come_up(self, client, windows, window, end):
+        """Bring up the window a tab is to be shown in: Rex shows it in the one that
+        is in front, in place of what is there, and from its quick terminal it
+        showed none (2026-12-30)."""
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            self._refused(client, end)
+        windows.bring_up(window)
+        self._soon(end, lambda: windows.in_front(window) or None)
+
+    def _window(self, windows, session, tab, block_id, end, told=None):
         """The window that shows `tab`, whose focused pane is `block_id`: None when
         there is none (yet), False when nothing proves which it is. Of two that show
-        it, the one used last.
+        it, the one used last. `told` is given what Rex said on the way: the pane's
+        title, and its sessions.
 
         Rex names a window after that pane and the session. One that only says
         that the tab is open in another window has the same name, and no
@@ -1354,13 +1364,15 @@ class Rex(App):
         try:
             said, ending = titled(block_id), f" - {session.get('label')}"
             its, setter = said.get("title") or "", (said.get("owner") or {}).get("name") or ""
+            told = {} if told is None else told
+            told["title"] = its
             shown = of_session(windows.titles())
             if not shown:
                 shown = of_session(windows.elsewhere(whole, self.quick_session))
                 end = min(whole, time.monotonic() + REX_WINDOW_WAIT)
             if not shown:
                 return None
-            sessions = self._call(end, "session.list").get("sessions") or []
+            sessions = told["sessions"] = self._call(end, "session.list").get("sessions") or []
             others = [(w.get("focused_block_id"), s["session_id"]) for s in sessions
                       if s.get("label") == session.get("label")
                       for w in self._call(end, "session.view", {"session_id": s["session_id"]}).get("windows") or []
@@ -1429,25 +1441,17 @@ class Rex(App):
 
     def _shown_in(self, windows, session, tab, end):
         """(the window that shows the tab now, by the pane it has in front; the
-        panes that have the focus; that pane). Read twice: Claude Code changes the mark
-        before its title as it works."""
-        window = None
+        panes that have the focus; what Rex said on the way). Read twice: Claude
+        Code changes the mark before its title as it works."""
+        window, told = None, {}
         for _again in range(2):
             view = self._call(end, "session.view", {"session_id": session["session_id"]})
             now = next((w.get("focused_block_id") for w in view.get("windows") or []
                         if w.get("window_id") == tab), None)
-            window = self._window(windows, session, tab, now, end) if now else None
+            window = self._window(windows, session, tab, now, end, told) if now else None
             if window is not None:
                 break
-        return window, self._focused(view, tab), now
-
-    def _name(self, session, block_id, end):
-        """The name of a window that shows the tab with this pane in front, or ""."""
-        with contextlib.suppress(_RexSaid, subprocess.TimeoutExpired):
-            its = self._call(min(end, time.monotonic() + REX_PANE_WAIT), "block.method", {
-                "session_id": session["session_id"], "block_id": block_id, "method": "title"}).get("title")
-            return _unmarked(f"{its} - {session.get('label')}") if its else ""
-        return ""
+        return window, self._focused(view, tab), dict(told, active=view.get("active_window_id"))
 
     def jump(self, device, deadline):
         hint = (f"{WENT[1]}{device} - not in front? Look in Rex's main window, and click"
@@ -1471,11 +1475,12 @@ class Rex(App):
 
         def there(client, apps, session, tab, block_id, windows, end):
             sid, app = session["session_id"], min(apps)
-            window = before = now = changes = None      # `changes`: the one that is to show it
+            window = before = changes = None            # `changes`: the one that is to show it
+            told, name = {}, ""
             if windows is not None:
                 _note_tabs(app, self._names(windows))       # one of them may change now
                 with contextlib.suppress(subprocess.TimeoutExpired):
-                    window, before, now = self._shown_in(windows, session, tab, end)
+                    window, before, told = self._shown_in(windows, session, tab, end)
             end = max(end, time.monotonic() + REX_FINISH)
             if windows is not None:
                 windows.end = end
@@ -1485,11 +1490,17 @@ class Rex(App):
             away = bool(window) and not windows.here(window)
             if asked:
                 if windows is not None:
-                    noted = _tabs_noted(app)
+                    noted, last = _tabs_noted(app), None
                     # the window was named after the pane you were in, not the one you go to
-                    name = self._name(session, now, end) if noted and now else ""
-                    changes = self._come_up(client, windows, session, noted.get(name, noted.get(tab)),
-                                            time.monotonic() + REX_COMES_UP)
+                    if told.get("title"):
+                        name = _unmarked(f"{told['title']} - {session.get('label')}")
+                    # nothing proves that no window has it (False), and it is the tab you used
+                    # last in its session: then the window in front has it, not an older one
+                    if not (window is False and told.get("active") == tab):
+                        last = noted.get(name, noted.get(tab))
+                    changes = self._where(windows, session, last, told.get("sessions"), end)
+                    if changes:
+                        self._come_up(client, windows, changes, time.monotonic() + REX_COMES_UP)
                     windows.end = end = max(end, time.monotonic() + REX_FINISH)
                 # first what can be refused: then nothing has moved but that window
                 self._show(client, sid, tab, end)
@@ -1499,7 +1510,7 @@ class Rex(App):
                     until = end - REX_AFTER_A_LOOK
                     window = self._soon(until, lambda: self._window(windows, session, tab, block_id, until))
                 if window or changes and windows.in_front(changes):
-                    _note_tabs(app, {tab: windows.number(window or changes)})
+                    _note_tabs(app, dict.fromkeys(filter(None, (name, tab)), windows.number(window or changes)))
                 if window:
                     windows.bring_up(window)
                 behind = self._front(end)
@@ -1831,14 +1842,14 @@ def tty_names(dev="/dev"):
     return out
 
 
-def app_snapshot():
+def app_snapshot(timeout=20):
     """The cheap process table: no tty column (0.03 s of ps, where the tty
     column costs 0.2 s) - enough to find an app outside a scan. "" when ps
     could not be run, or did not exit cleanly: one killed part way may have
     printed part of the table."""
     try:
         r = subprocess.run(["ps", "-eo", "pid,uid,ucomm"], capture_output=True, text=True,
-                           errors="replace", timeout=20)
+                           errors="replace", timeout=timeout)
     except (OSError, subprocess.SubprocessError):
         return ""
     return r.stdout if r.returncode == 0 else ""

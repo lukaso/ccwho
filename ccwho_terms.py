@@ -735,6 +735,12 @@ class _AppWindows:
         main = self._get(self.app, "AXMainWindow")
         return bool(main) and self.cf.CFEqual(main, window) and self.here(window)
 
+    def leads(self):
+        """Is the app itself in front of the others? Its main window is that at
+        once, also while another app has the keys."""
+        front = self._get(self.app, "AXFrontmost")
+        return bool(front) and bool(self.cf.CFEqual(front, self._constant("kCFBooleanTrue")))
+
 
 @contextlib.contextmanager
 def app_windows(pid, end):
@@ -1356,10 +1362,18 @@ class Rex(App):
                 behind = self._front(end)
                 if behind:
                     return f"Rex has it, but {behind}"
-                # to go to another desktop takes 1.8 s; the pane is watched after that
-                came = window and self._soon(end - (0.2 if away else 1.0),
-                                             lambda: windows.in_front(window) or None)
+                # to go to another desktop takes 1.8 s, and Rex comes in front of the app
+                # you are in after `open` returns: the pane is watched after that
+                came = False
+                if windows is not None:
+                    came = bool(self._soon(end - (0.2 if away else 1.0), lambda: (
+                        (not window or windows.in_front(window)) and windows.leads()) or None))
+                else:
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        came = not self._not_in_front(apps, end - 1.0)
                 end = max(end, time.monotonic() + REX_AFTER_A_LOOK)
+                if window and not (came or away or asked):      # for its notice, which the hint is about
+                    self._show(client, sid, tab, end)
                 if not self._stays(sid, block_id, before, end):
                     return f"asked for {device} but landed on another pane"
                 if window:
@@ -1367,8 +1381,6 @@ class Rex(App):
                         return f"focused {device}"
                     if away:
                         return f"{WENT[1]}{device} - not in front? Its window is on another desktop"
-                    if not asked:                       # for its notice, which the hint is about
-                        self._show(client, sid, tab, end)
                     return hint
             except subprocess.TimeoutExpired:
                 if windows is None or not asked:
@@ -1376,7 +1388,7 @@ class Rex(App):
                 return hint                             # Rex took the request
             # a tab pulled out into a window of its own is not brought to the front,
             # nor is the main window over that one - and Rex does not say so
-            return hint if (windows_of(apps) or 0) > 1 else f"focused {device}"
+            return hint if not came or (windows_of(apps) or 0) > 1 else f"focused {device}"
         said, trouble = self._within(deadline, go)
         return trouble or said
 

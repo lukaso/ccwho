@@ -742,25 +742,42 @@ _PASTE_END = re.compile(r"[,;:!?…—–→]|\.(?!\S)|\s-\s")
 _PASTE_TO = re.compile(r"(?<!\w)(?:(?<!from )here|to me)(?!\w)")
 _PASTE_LEAD = {"please", "just", "also", "then", "now", "next", "first", "instead", "either",
                "otherwise"}
-_NOT_YOU = re.compile(r"\b(?:i|we|they|he|she)\b")
+# a whole word, never a part of a path (/Users/me)
+_NOT_YOU = re.compile(r"(?<![\w/])(?:i|we|they|he|she|users?|people|customers?|clients?|visitors?"
+                      r"|every(?:one|body)|any(?:one|body)|some(?:one|body))(?![\w/])")
+_NOT_TO = re.compile(r"\b(?:not|never|no need|without)\b|n['’]t\b")
 # a new subject after it: "paste this in the shell and I will wait here"
 _PASTE_THEN = re.compile(r"\b(?:and|then|so|while) (?:i|we|they|he|she|it)\b")
+# what is pasted: "paste support here is done" and "paste here is broken" name a thing
+_PASTED = re.compile(r"\s*(?:(?:here|back|only|just|to me)\s+)*(?:(?:it|this|that|them|these|those|the|a|an"
+                     r"|its|your|my|his|her|their|both|all|any|each|every|everything|what|whatever|one|two"
+                     r"|three|output|code)(?![\w-])|\d|[\w-]+['’]s\b)")
+_PASTE_ONLY = re.compile(r"\s*(?:here|(?:back )?to me)\s*\Z")
 
 
 def _paste_asked(spoken):
     """Does this lower-case line tell you to paste something here? "Paste" starts
-    its clause, or an "and" joins it to one with no other subject; and the same
-    clause says "here" or "to me"."""
+    its clause, or an "and" joins it to one with no other subject and no "not";
+    what to paste follows, and the same clause says "here" or "to me"."""
     for s in _SENTENCE_GAP.split(spoken):
         for m in _PASTE.finditer(s):
-            to = _PASTE_TO.search(_PASTE_END.split(s[m.end():])[0])
-            if not to or _PASTE_THEN.search(to.string[:to.start()]):
+            rest = _PASTE_END.split(s[m.end():])[0]
+            to = _PASTE_TO.search(rest)
+            if (not to or _PASTE_THEN.search(rest[:to.start()])
+                    or not (_PASTED.match(rest) or _PASTE_ONLY.match(rest))):
                 continue
-            clause = _CLAUSE_END.split(s[:m.start()])[-1]
+            clauses = _CLAUSE_END.split(s[:m.start()])
+            clause, earlier = clauses[-1], [c.strip() for c in clauses[:-1]]
             words = [w for w in re.findall(r"[\w'’]+", clause)
                      if w not in _PASTE_LEAD and not w.isdigit()]
-            if not words or (words[-1] in _ASK_LEAD and not _NOT_YOU.search(clause)):
-                return True
+            if words and (words[-1] not in _ASK_LEAD or _NOT_YOU.search(clause) or _NOT_TO.search(clause)):
+                continue
+            # "never, for any reason, paste it here"; "I ran it, and paste it here"
+            if any(re.fullmatch(r"(?:please )?(?:never|not|do not|don['’]t)", c) for c in earlier):
+                continue
+            if words in (["and"], ["or"]) and earlier and _NOT_YOU.search(earlier[-1]):
+                continue
+            return True
     return False
 
 

@@ -1258,7 +1258,9 @@ sentence.
 A line that tells you to paste something here ("Then paste the whole output here.",
 "Paste it to me when it ends") asks you too, unless one of the lines above does. Such a
 request, after a command to run, sat in RUNNING (2026-12-30). Not counted: "do not
-paste it here", and a paste into some other place ("paste it back into the terminal").
+paste it here", a paste into some other place ("paste it back into the terminal"), one
+that someone else makes ("users copy and paste their key here"), and "paste" as a thing
+("paste support here is done").
 
 **A request for later stays an ask.** "When a reply comes in, tell me" waits for
 someone else, but ccwho shows it as ASKED YOU: park it with `z`. A rule for it was

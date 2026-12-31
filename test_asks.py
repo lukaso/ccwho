@@ -1294,11 +1294,17 @@ class TestARequestToPasteItHereIsAnAsk(unittest.TestCase):
                      "If it prints nothing, stop and paste that to me.",
                      "- Please paste it here.", "1. Paste both here, with the name above each.",
                      "Drop it in the inbox or paste it here.",
+                     "Drop it in /Users/me/inbox/ or paste it here.",
                      # the code review of 2026-12-30
                      "After you paste it in the shell, paste the output here.",
                      "Paste the contents of config.json here.",
                      "Run it, copy-paste the output here.",
-                     "Copy and paste the output here."):
+                     "Copy and paste the output here.",
+                     "If it does not work, paste the error here.",
+                     "I restarted it. Run this, and paste what it prints here.",
+                     "Paste here what it prints.", "Paste output here.",
+                     "Run it, then paste here.",
+                     "I pushed it, so paste the output here."):
             with self.subTest(line):
                 self.assertEqual(ccwho.ask_line(line + "\n\nThe rest is done."), line)
 
@@ -1317,6 +1323,14 @@ class TestARequestToPasteItHereIsAnAsk(unittest.TestCase):
                      "Paste the line back to the file.", "Paste the block back on line 40.",
                      "Paste the key and go back to the browser.",
                      "Do not copy-paste it here.", "Paste the command from here.",
+                     # the second review: a "not" before a joined verb, someone
+                     # else who pastes, and "paste" as a noun
+                     "Do not copy and paste the token here.", "Do not run it or paste the key here.",
+                     "You do not need to run it or paste it here.",
+                     "Never, for any reason, paste the key here.",
+                     "I ran it, and paste the result here:", "Users copy and paste their key here.",
+                     "Paste support here is done.", "Paste here is broken.",
+                     "Copy-paste errors here were fixed.", "Paste handling lives here now.",
                      'The button says "Paste it here."', "> Paste it here.",
                      "| Paste it here |", "It shows `paste it here`.",
                      "```\nPaste it here.\n```"):

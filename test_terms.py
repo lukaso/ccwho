@@ -867,6 +867,7 @@ class SeenWindows:
         self.windows, self.on_select, self.stays = windows, on_select, stays
         self.away, self.slow, self.looked = away or {}, slow, 0
         self.calls, self.front = [], None
+        self.leads = lambda: True                               # the app is in front of the others
         self.end, self.clock = float("inf"), time.monotonic     # past it macOS is asked nothing
 
     @staticmethod
@@ -1428,6 +1429,15 @@ class TestARexWindowIsRaised(unittest.TestCase):
         terms._AppWindows(ax, cf, 510, time.monotonic() + 5).bring_up(7)
         self.assertEqual(did, [(b"AXMinimized", "kCFBooleanFalse"), b"AXRaise", (b"AXMain", "kCFBooleanTrue")])
 
+    def test_the_app_is_in_front_only_when_macos_says_yes(self):
+        cf = mock.Mock(CFEqual=lambda a, b: a == b)
+        ax = mock.Mock(AXUIElementCreateApplication=lambda pid: 1)
+        testkit.patch(self, terms._AppWindows, "_constant", lambda self, name: name)
+        for says, leads in (("kCFBooleanTrue", True), ("kCFBooleanFalse", False), (None, False)):
+            testkit.patch(self, terms._AppWindows, "_get", lambda self, element, name, says=says:
+                          says if (element, name) == (1, "AXFrontmost") else None)
+            self.assertIs(terms._AppWindows(ax, cf, 510, time.monotonic() + 5).leads(), leads, says)
+
     def test_a_name_that_only_begins_or_ends_like_it_is_another(self):
         testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
         said, moved = self.went(SeenWindows(a=["pane b - work 2", True], b=["a pane b - work", True]))
@@ -1560,16 +1570,21 @@ class TestAJumpToARexPane(unittest.TestCase):
 
     def rex(self, clients=None, fail=None, lands="block:b", pids=None, ps=None, binary=True,
             opens=0, nowhere=(), clock=None, others=(), windows=1, seen=None, titles=None, other=None,
-            one_tab=False, quick="quick-terminal", names=None, owners=None, gives_back=None, settles=99, other_tab=False):
+            one_tab=False, quick="quick-terminal", names=None, owners=None, gives_back=None, settles=99, other_tab=False,
+            fronts=0.0, select_too=False):
         """A Rex with sessions s1 (panes a, b in windows w1, w2) and the quick
         terminal's; `fail` maps a method - or (method, id) for one session or pane -
         to (exit code, stdout, stderr) or an exception. `names` maps a process to
         the pane its environment names; `owners` a pane to the program that set its title.
         `gives_back` is (pane, seconds, times): the app gives the focus back to the
         pane its window had, so long after it comes to the front (2026-12-30), and
-        for `settles` seconds at most. `other_tab`: pane a's is in front before."""
+        for `settles` seconds at most. `other_tab`: pane a's is in front before.
+        Rex is the front app `fronts` seconds after `open`. `select_too`: it gives
+        the focus back when it is asked for the tab after the pane, too."""
         calls, fail = [], fail or {}
         self.focused, due = [lands], []
+        self.leads_at = float("inf")
+        self.leads = lambda: time.monotonic() >= self.leads_at
         pids = pids or {"block:a": 501, "block:b": 502, "block:q": 504}
         blocks = {"session:s1": [("block:a", "window:w1"), ("block:b", "window:w2")],
                   "session:q": [("block:q", "window:wq")] + [(b, "window:wq") for b in others]}
@@ -1634,15 +1649,22 @@ class TestAJumpToARexPane(unittest.TestCase):
                 return ps_says(argv, *(ps or (0, self.PS)))
             if argv[0] == "open":
                 calls.append(("open", argv[1:], kw))
+                self.leads_at = time.monotonic() + fronts
                 if gives_back and not opens:
-                    due[:] = [time.monotonic() + gives_back[1]] * gives_back[2]
+                    due[:] = [self.leads_at + gives_back[1]] * gives_back[2]
                 return subprocess.CompletedProcess(argv, opens, "", "/Users/me/secret")
+            if argv[:2] == ["lsappinfo", "front"]:
+                return subprocess.CompletedProcess(argv, 0, "ASN:0x0-0x1:\n", "")
+            if argv[0] == "lsappinfo":
+                return subprocess.CompletedProcess(argv, 0, f'"pid"={510 if self.leads() else 77}\n', "")
             self.assertEqual(argv[0], "/fake/rex")
             if not binary:
                 raise FileNotFoundError(argv[0])
             self.assertIn("--autostart=false", argv)
             at = argv.index("call")
             method, args = argv[at + 1], json.loads(argv[at + 2])
+            if select_too and args.get("action") == "session.select" and TestAJumpToARexPane.asked_for(calls):
+                due.append(time.monotonic())
             calls.append((method, args, kw))
             bad = fail.get(method) or fail.get((method, args.get("block_id") or args.get("session_id")))
             if isinstance(bad, BaseException):
@@ -1665,7 +1687,7 @@ class TestAJumpToARexPane(unittest.TestCase):
         self.counted = []
         testkit.patch(self, engine.terms, "windows_of", lambda pids: self.counted.append(set(pids)) or windows)
         if seen is not None:
-            seen.calls = calls
+            seen.calls, seen.leads = calls, self.leads
         testkit.patch(self, engine.terms, "app_windows",
                       lambda pid, end: contextlib.nullcontext(self.assertEqual(pid, 510) or seen))
         return calls
@@ -1723,7 +1745,8 @@ class TestAJumpToARexPane(unittest.TestCase):
         self.assertEqual(terms.focus(terms.REX, "ttys058", 5.0),
                          "asked for /dev/ttys058 but landed on another pane")
 
-    def asked_for(self, calls):
+    @staticmethod
+    def asked_for(calls):
         return [c[1]["block_id"] for c in calls if c[0] == "session.focus_block"]
 
     def ends_on(self):
@@ -1749,6 +1772,35 @@ class TestAJumpToARexPane(unittest.TestCase):
         said = terms.focus(terms.REX, "ttys058", 5.0)
         self.assertEqual((said, self.ends_on()), ("focused /dev/ttys058", "block:b"))
         self.assertEqual(len(self.asked_for(calls)), 2)
+
+    def test_it_is_watched_once_rex_is_the_front_app(self):
+        # the window is Rex's own main one at once, and Rex comes in front of the
+        # app you are in later: it gives the focus back then (review)
+        for title in (None, "pane c - work"):
+            with self.subTest(title=title):
+                calls = self.rex(windows=1 if title is None else 3, lands="block:c", fronts=0.7,
+                                 gives_back=("block:c", 0.05, 1), seen=title and SeenWindows(out=[title, True]))
+                said = terms.focus(terms.REX, "ttys058", 5.0)
+                self.assertEqual((said, self.ends_on()), ("focused /dev/ttys058", "block:b"))
+                self.assertEqual(self.asked_for(calls), ["block:b"] * 2)
+
+    def test_rex_that_stays_behind_another_app_is_not_said_focused(self):
+        testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
+        for title in (None, "pane c - work"):
+            with self.subTest(title=title):
+                self.rex(windows=1 if title is None else 3, lands="block:c", fronts=99,
+                         gives_back=("block:c", 0.0, 0), seen=title and SeenWindows(out=[title, True]))
+                self.assertFalse(terms.focus(terms.REX, "ttys058", 5.0).startswith("focused"))
+
+    def test_the_pane_is_looked_at_after_the_last_ask_for_its_tab(self):
+        # a known window that does not come up: Rex is asked for the tab, and
+        # gave the focus back after the last look (review)
+        testkit.patch(self, engine.terms, "REX_TAB_WAIT", 0.2)
+        calls = self.rex(windows=3, lands="block:c", gives_back=("block:c", 0.0, 0), select_too=True,
+                         seen=SeenWindows(out=["pane c - work", True], stays=True))
+        said = terms.focus(terms.REX, "ttys058", 5.0)
+        self.assertTrue(said.startswith(terms.WENT[1]), said)
+        self.assertEqual((self.ends_on(), len(self.asked_for(calls))), ("block:b", 2))
 
     def test_a_pane_rex_keeps_taking_the_focus_from_is_said(self):
         calls = self.rex(lands="block:c", gives_back=("block:c", 0.0, 99))

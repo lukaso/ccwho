@@ -600,7 +600,11 @@ def live_list():
     pane = in_rex_pane(os.environ)
     if not pane:
         return run_ui()
+    # behind the list: what you see if you show the window while the old one ends
+    sys.stdout.write("ccwho: one moment\r")
+    sys.stdout.flush()
     rc = run_ui(hides=pane)
+    sys.stdout.write("\x1b[K")
     if rc != UI_HIDDEN:
         return rc
     if wait_to_be_shown(lambda: engine.terms.REX.quick_is_shown(SHOWN_WAIT)):

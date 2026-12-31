@@ -5438,7 +5438,7 @@ class TestQInRexsQuickTerminal(unittest.TestCase):
         testkit.patch(self, runner, "wait_to_be_shown", lambda is_shown: shown)
         testkit.patch(self, runner.os, "execv", execv)
         with mock.patch.dict(os.environ, env, clear=True), \
-                mock.patch.object(sys, "stdout", mock.Mock(isatty=lambda: True)), \
+                mock.patch.object(sys, "stdout", mock.Mock(isatty=lambda: True)) as self.out, \
                 mock.patch.object(sys, "argv", ["/x/ccwho"]):
             # macOS's own Python is 3.9, and has no orig_argv (review)
             orig_argv = sys.__dict__.pop("orig_argv", None)
@@ -5456,6 +5456,12 @@ class TestQInRexsQuickTerminal(unittest.TestCase):
     def test_the_list_starts_again_from_the_code_on_disk_when_it_is_shown(self):
         self.assertEqual(self.bare(self.REX, runner.UI_HIDDEN),
                          (None, self.HIDES, [(sys.executable, [sys.executable, "/x/ccwho"])]))
+
+    def test_a_window_shown_while_the_old_list_still_ends_is_not_empty(self):
+        self.bare(self.REX, 0)
+        self.assertEqual([c.args[0] for c in self.out.write.call_args_list], ["ccwho: one moment\r", "\x1b[K"])
+        self.bare({}, 0)
+        self.assertEqual(self.out.write.call_args_list, [])
 
     def test_what_hid_nothing_ends_in_the_shell_as_before(self):
         for ends, shown, rc in ((0, True, 0), (1, True, 1), (runner.UI_HIDDEN, False, 0)):

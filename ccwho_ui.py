@@ -1109,6 +1109,9 @@ class SearchBox(Input):
         self.app.paint_frame()
 
 
+HIDE_WAIT = 3.0             # seconds Rex gets to hide its quick terminal
+
+
 class CcwhoUi(App):
     """The screen. Everything it knows comes from a Fleet snapshot."""
 
@@ -1174,7 +1177,7 @@ class CcwhoUi(App):
         Binding("z", "unpark", "unpark"),
         Binding("r", "restart", "restart", show=False),
         Binding("q", "quit", "quit"),
-        # to the shell: in Rex's quick terminal q hides the window (main)
+        # to the shell: in Rex's quick terminal q hides the window (action_quit)
         Binding("ctrl+q", "quit_to_shell", "", show=False, priority=True),
     ]
 
@@ -1237,6 +1240,7 @@ class CcwhoUi(App):
         # before the save (keep_names)
         self.names_here = None
         self.usage_lit = None       # the account of the usage line under the mouse
+        self.hiding = False         # q is hiding Rex's quick terminal
         # the last press of the mouse: where, when, and the screen that the
         # first press at that place was made on (second_press)
         self.press_last = None
@@ -3583,6 +3587,25 @@ class CcwhoUi(App):
         # printed. With message= the runner saw None and never re-executed.
         self.exit(result="restart")
 
+    async def action_quit(self):
+        """q. In the pane the runner named, Rex's quick terminal is hidden first,
+        with the list still running: run() comes back only when every scan has, and
+        that held the window for up to 11 s (measured 2026-12-31)."""
+        pane = os.environ.get("CCWHO_HIDE_PANE")
+        if not pane:
+            self.exit()
+        elif not self.hiding:
+            self.hiding = True
+
+            def hide():
+                hidden = False
+                try:
+                    hidden = engine.terms.REX.hide_quick(pane, HIDE_WAIT)
+                finally:
+                    self.call_from_thread(self.exit, "hidden" if hidden else None)
+            # not a worker: the end of the list would wait for it
+            threading.Thread(target=hide, name="ccwho-hide", daemon=True).start()
+
     def action_quit_to_shell(self):
         self.exit(result="shell")
 
@@ -4051,9 +4074,6 @@ def tell_crash(error, code):
         print(f"ccwho: the list stopped on an error - it is kept in {path}", file=sys.stderr)
 
 
-HIDE_WAIT = 5.0             # seconds Rex gets to hide its quick terminal
-
-
 def main(app=None, headless=False):
     app = CcwhoUi() if app is None else app
     try:
@@ -4070,15 +4090,7 @@ def main(app=None, headless=False):
         # first error for run_test to raise again
         tell_crash(getattr(app, "_exception", None), code)
         return code
-    pane = os.environ.get("CCWHO_HIDE_PANE")
-    if pane and result != "shell":
-        # q in Rex's quick terminal. Hidden from here: a scan that is still out
-        # held the end of this process for up to 11 s (measured 2026-12-31)
-        print("ccwho: closing the list", end="", flush=True)
-        if engine.terms.REX.hide_quick(pane, HIDE_WAIT):
-            return 44               # the runner waits until it is shown (ccwho.live_list)
-        print("\r\x1b[K", end="", flush=True)
-    return 0
+    return 44 if result == "hidden" else 0      # the runner waits until it is shown (ccwho.live_list)
 
 
 if __name__ == "__main__":

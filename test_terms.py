@@ -1816,8 +1816,19 @@ class TestAJumpToARexPane(unittest.TestCase):
                 calls = self.rex()
                 testkit.patch(self, engine.terms, "_all_windows", lambda on_screen_only=False, every=every,
                               on_screen=on_screen: on_screen if on_screen_only else every)
+                testkit.patch(self, engine.terms, "REX_HIDES", 0.1)
                 self.assertIs(terms.REX.hide_quick("block:q", 5.0), True)
                 self.assertEqual(self.moved(calls), [("client.perform", self.TOGGLED)] if toggled else [])
+
+    def test_it_is_hidden_once_it_is_off_the_screen(self):
+        # Rex may move it away over some frames, and a look at it then would say
+        # that you had shown it again (review)
+        panel, looks = (510, 3, 1600.0, 885.0), []
+        self.rex()
+        testkit.patch(self, engine.terms, "_all_windows", lambda on_screen_only=False: looks.append(
+            on_screen_only) or ([panel] if not on_screen_only or looks.count(True) < 4 else []))
+        self.assertIs(terms.REX.hide_quick("block:q", 5.0), True)
+        self.assertEqual(looks.count(True), 4)
 
     def test_whether_it_is_on_the_screen(self):
         panel, app = (510, 3, 1600.0, 885.0), (510, 0, 1446.0, 851.0)

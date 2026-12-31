@@ -935,26 +935,51 @@ class TestCtrlQIsTheWayToTheShell(UiTest):
         self.assertEqual(await self.ends("ctrl+q", box=True), "shell")
         self.assertIsNone(await self.ends("q"))
 
-    def test_q_hides_the_pane_the_runner_named_and_says_so(self):
-        # here, not in the runner: a scan that is still out holds the end of
-        # this process for up to 11 s (measured 2026-12-31)
-        import contextlib
-        import io
+    def quits(self, pane, hides=True, scan=0.0, key="q"):
+        """(exit code, the panes hidden, seconds from the key to that, and to the
+        end) of a real list that gets `key` while a scan of `scan` seconds is out."""
         import os
         import testkit
-        for result, pane, hides, ended, code, asked in (
-                (None, "block:q", True, 0, 44, ["block:q"]), (None, "block:q", False, 0, 0, ["block:q"]),
-                (None, "", True, 0, 0, []), ("shell", "block:q", True, 0, 0, []),
-                ("restart", "block:q", True, 0, 42, []), (None, "block:q", True, 1, 1, [])):
-            with self.subTest(result=result, pane=pane, hides=hides, ended=ended):
-                hid = []
-                testkit.patch(self, ui, "tell_crash", lambda ex, code: None)
-                testkit.patch(self, ui.engine.terms.REX, "hide_quick", lambda block, deadline: hid.append(block) or hides)
-                app = mock.Mock(run=lambda headless: result, return_code=ended)
-                with mock.patch.dict(os.environ, {"CCWHO_HIDE_PANE": pane}), contextlib.redirect_stdout(io.StringIO()) as out:
-                    self.assertEqual((ui.main(app), hid), (code, asked))
-                if code == 0 and asked:     # nothing of it stays before the prompt
-                    self.assertTrue(out.getvalue().endswith("\r\x1b[K"), out.getvalue())
+        out, hid, at = threading.Event(), [], {}
+
+        class Pressed(ui.CcwhoUi):
+            def on_mount(self):
+                super().on_mount()
+                self.set_interval(0.05, self.press_once)
+
+            def press_once(self):
+                if out.is_set() and "key" not in at:
+                    at["key"] = time.monotonic()
+                    self.simulate_key(key)
+                    self.simulate_key(key)      # a second one changes nothing
+
+        class Scans(FakeCollector):
+            def fleet(self, *args, **kw):
+                out.set()
+                time.sleep(scan)
+                return super().fleet(*args, **kw)
+
+        def hide(block, deadline):
+            hid.append(block)
+            at["hid"] = time.monotonic()
+            return hides
+        testkit.patch(self, ui.engine.terms.REX, "hide_quick", hide)
+        with mock.patch.dict(os.environ, {"CCWHO_HIDE_PANE": pane}):
+            code = ui.main(Pressed(adapter=FakeAdapter(), collector=Scans()), headless=True)
+        return code, hid, at.get("hid", 0) - at["key"], time.monotonic() - at["key"]
+
+    def test_q_hides_the_pane_the_runner_named_and_says_so(self):
+        self.assertEqual(self.quits("block:q")[:2], (44, ["block:q"]))
+        self.assertEqual(self.quits("block:q", hides=False)[:2], (0, ["block:q"]))
+        self.assertEqual(self.quits("")[:2], (0, []))
+        self.assertEqual(self.quits("block:q", key="ctrl+q")[:2], (0, []))
+
+    def test_a_scan_that_is_out_does_not_hold_the_window(self):
+        # it holds the end of this process: up to 11 s (measured 2026-12-31)
+        code, hid, hidden, ended = self.quits("block:q", scan=6.0)
+        self.assertEqual((code, hid), (44, ["block:q"]))
+        self.assertGreater(ended, 4.0, "the scan was not out: this proves nothing")
+        self.assertLess(hidden, ended - 2.0)
 
 
 class TestRestart(UiTest):

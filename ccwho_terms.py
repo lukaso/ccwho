@@ -814,6 +814,7 @@ REX_FINISH = 4.0
 # once its window is in front, Rex can give the focus back to the pane that had it
 # there: the pane asked for is watched this long, and asked for again
 REX_STAYS = 0.5
+REX_HIDES = 1.0                 # its quick terminal is off the screen by then
 REX_ASK_AGAIN = 0.2             # between two asks: its window takes a moment to settle
 # of that, what a second look for the window leaves: to bring the app, and look
 REX_AFTER_A_LOOK = 2.0
@@ -1187,6 +1188,9 @@ class Rex(App):
             apps = self.pids_in(table)
             if self._quick_in(_all_windows(on_screen_only=True), apps) or not self._quick_in(_all_windows(), apps):
                 self._call(end, "client.perform", {"client_id": client, "action": "client.quick_terminal.toggle"})
+                until = min(end, time.monotonic() + REX_HIDES)      # it may take some frames
+                while self._quick_in(_all_windows(on_screen_only=True), apps) and time.monotonic() < until:
+                    time.sleep(0.05)
             return True
         return bool(self._within(deadline, go)[0])
 

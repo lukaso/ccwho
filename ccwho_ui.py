@@ -2055,11 +2055,13 @@ class CcwhoUi(App):
         times a minute on a live fleet. Tearing the list down for that is the
         flashing that came back. The ROWS have not changed; where they sit has.
 
-        False when a session has arrived or left, which is a real build.
+        False when a session has arrived or left, or runs twice, which is a real build.
         """
-        on_screen = {w.row.get("sessionId"): w for w in self.query(Row)}
-        want_ids = {r.get("sessionId") for g in groups for r in g["rows"]}
-        if not on_screen or want_ids != set(on_screen):
+        rows = list(self.query(Row))
+        on_screen = {w.row.get("sessionId"): w for w in rows}
+        want_ids = [r.get("sessionId") for g in groups for r in g["rows"]]
+        # one that runs twice is two rows with one id: which is which, a build says
+        if not rows or set(want_ids) != set(on_screen) or not len(want_ids) == len(on_screen) == len(rows):
             return False
         # the Codex-only hint is no heading: it stays, last - the rows move
         # before it, and a move never changes whether it is wanted (the rows'

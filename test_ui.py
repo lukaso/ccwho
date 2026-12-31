@@ -736,6 +736,41 @@ class TestTheListLetsGoOfLaunchesItSeesRunning(unittest.TestCase):
         self.assertEqual(runner._reason(runner._read_claim(self.SID), time.time(), None)[0], "unresolved")
 
 
+class TestOneSessionThatRunsTwice(UiTest):
+    """One conversation resumed in two panes is two rows with one id. The list planned
+    one more row than it had, and went down as it moved them (2026-12-31)."""
+
+    async def lists(self, *scans):
+        app = self.app(FakeCollector(ui.Fleet(scans[0], True, "10:00:00", "")))
+        async with app.run_test(size=(120, 40)) as pilot:
+            await self.settled(pilot)
+            seen = []
+            for rows in scans[1:]:
+                app.show(ui.Fleet(rows, True, "10:00:05", ""))
+                await self.settled(pilot)
+                seen.append([w.row["pid"] for w in app.query(ui.Row)])
+            return seen
+
+    async def test_the_second_start_does_not_take_the_list_down(self):
+        again = dict(BUSY, pid=3, tty="ttys008")
+        self.assertEqual(await self.lists([LIVE, BUSY], [LIVE, BUSY, again]), [[2, 2, 3]])
+
+    async def test_nor_a_move_while_both_run_nor_the_end_of_one(self):
+        again = dict(BUSY, pid=3, tty="ttys008")
+        seen = await self.lists([LIVE, BUSY], [LIVE, BUSY, again],
+                                [dict(LIVE, attention="busy"), dict(again, attention="asks"), BUSY], [LIVE, BUSY])
+        self.assertEqual([sorted(pids) for pids in seen], [[2, 2, 3], [2, 2, 3], [2, 2]])
+
+    async def test_with_one_of_each_the_rows_are_moved_not_made_again(self):           # control
+        app = self.app(FakeCollector(ui.Fleet([LIVE, BUSY], True, "10:00:00", "")))
+        async with app.run_test(size=(120, 40)) as pilot:
+            await self.settled(pilot)
+            were = set(app.query(ui.Row))
+            app.show(ui.Fleet([dict(LIVE, attention="busy"), dict(BUSY, attention="asks")], True, "10:00:05", ""))
+            await self.settled(pilot)
+            self.assertEqual(set(app.query(ui.Row)), were)
+
+
 class TestTheListNotesRexsWindows(unittest.TestCase):
     """You change tabs in Rex itself too: the list notes which window shows which,
     so a jump brings a tab back in the window it was last open in."""

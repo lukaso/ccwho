@@ -588,10 +588,24 @@ _CORE_FOUNDATION = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoun
 
 
 def _all_windows(on_screen_only=False):
-    """(pid, layer, width, height) of each window, by the window server's word -
-    no permission is needed for that much - or None when it cannot be asked.
-    Not only those on the screen, unless asked: one that is minimized, or on
-    another desktop, is a window its app may have to show."""
+    """(pid, layer, width, height) of each window, or None (_window_server)."""
+    there = _window_server(on_screen_only)
+    return None if there is None else [(pid, layer, *frame[2:]) for pid, layer, frame, _number in there]
+
+
+def _frames(pid):
+    """{number: (x, y, width, height)} of the app's ordinary windows, on every
+    desktop - or None when the window server cannot be asked."""
+    there = _window_server()
+    return None if there is None else {number: frame for owner, layer, frame, number in there
+                                       if owner == pid and layer == 0 and min(frame[2:]) > WINDOW_SIZE}
+
+
+def _window_server(on_screen_only=False):
+    """(pid, layer, (x, y, width, height), number) of each window, by the window
+    server's word - no permission is needed for that much - or None when it cannot
+    be asked. Not only those on the screen, unless asked: one that is minimized, or
+    on another desktop, is a window its app may have to show."""
     ref, number = ctypes.c_void_p, 4                    # kCFNumberSInt64Type
     try:
         cg, cf = ctypes.CDLL(_CORE_GRAPHICS), ctypes.CDLL(_CORE_FOUNDATION)
@@ -604,7 +618,8 @@ def _all_windows(on_screen_only=False):
                 (cg.CGRectMakeWithDictionaryRepresentation, ctypes.c_bool, [ref, ref]),
                 (cf.CFRelease, None, [ref])):
             fn.restype, fn.argtypes = gives, takes
-        owner, layer, bounds = (ref.in_dll(cg, "kCGWindow" + name) for name in ("OwnerPID", "Layer", "Bounds"))
+        owner, layer, bounds, its_number = (ref.in_dll(cg, "kCGWindow" + name)
+                                            for name in ("OwnerPID", "Layer", "Bounds", "Number"))
     except (OSError, AttributeError, ValueError):
         return None
     listed = cg.CGWindowListCopyWindowInfo(16 | bool(on_screen_only), 0)    # 16: without the desktop
@@ -617,16 +632,46 @@ def _all_windows(on_screen_only=False):
             cf.CFNumberGetValue(held, number, ctypes.byref(out))
         return out.value
 
-    def size(window):
+    def frame(window):
         held, rect = cf.CFDictionaryGetValue(window, bounds), (ctypes.c_double * 4)()   # a CGRect
         if held:
             cg.CGRectMakeWithDictionaryRepresentation(held, rect)
-        return rect[2], rect[3]
+        return tuple(rect)
     try:
-        return [(value(w, owner), value(w, layer), *size(w)) for w in
+        return [(value(w, owner), value(w, layer), frame(w), value(w, its_number)) for w in
                 (cf.CFArrayGetValueAtIndex(listed, i) for i in range(cf.CFArrayGetCount(listed)))]
     finally:
         cf.CFRelease(listed)
+
+
+def _screens():
+    """(x, y, width, height) of each screen, or [] when macOS does not say."""
+    class Rect(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_double) for name in ("x", "y", "width", "height")]
+    try:
+        cg = ctypes.CDLL(_CORE_GRAPHICS)
+        cg.CGDisplayBounds.restype, cg.CGDisplayBounds.argtypes = Rect, [ctypes.c_uint32]
+        ids, count = (ctypes.c_uint32 * 32)(), ctypes.c_uint32()
+        if cg.CGGetActiveDisplayList(32, ids, ctypes.byref(count)):
+            return []
+        return [(b.x, b.y, b.width, b.height) for b in map(cg.CGDisplayBounds, ids[:count.value])]
+    except (OSError, AttributeError):
+        return []
+
+
+def _on_a_screen(frame, screens):
+    """The frame, or - when its middle is on no screen now - the same on the nearest
+    one, no larger than that."""
+    x, y, width, height = frame
+    middle = x + width / 2, y + height / 2
+
+    def off(screen):
+        return sum(max(low - at, 0, at - low - size) ** 2 for low, size, at in zip(screen[:2], screen[2:], middle))
+    if not screens or not min(map(off, screens)):
+        return tuple(frame)
+    left, top, wide, high = min(screens, key=off)
+    width, height = min(width, wide), min(height, high)
+    return (min(max(x, left), left + wide - width), min(max(y, top), top + high - height), width, height)
 
 
 _APPLICATION_SERVICES = "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
@@ -736,6 +781,13 @@ class _AppWindows:
         self.ax.AXUIElementPerformAction(window, self._name("AXRaise"))
         self.ax.AXUIElementSetAttributeValue(window, self._name("AXMain"), self._constant("kCFBooleanTrue"))
 
+    def place(self, window, frame):
+        """Put it there. The app has the last word on its size."""
+        for name, kind, pair in (("AXPosition", 1, frame[:2]), ("AXSize", 2, frame[2:])):     # kAXValueCGPointType, …CGSizeType
+            value = self._hold(self.ax.AXValueCreate(kind, (ctypes.c_double * 2)(*pair)))
+            if value:
+                self.ax.AXUIElementSetAttributeValue(window, self._name(name), value)
+
     def in_front(self, window):
         """Is it the one the app has in front of its others, and on this
         desktop? A window becomes the main one where it is."""
@@ -764,6 +816,7 @@ def app_windows(pid, end):
                 (ax.AXUIElementCopyAttributeValue, ctypes.c_int32, [ref, ref, ref]),
                 (ax.AXUIElementSetAttributeValue, ctypes.c_int32, [ref, ref, ref]),
                 (ax.AXUIElementPerformAction, ctypes.c_int32, [ref, ref]),
+                (ax.AXValueCreate, ref, [ctypes.c_uint32, ref]),
                 (cf.CFStringCreateWithCString, ref, [ref, ctypes.c_char_p, ctypes.c_uint32]),
                 (cf.CFStringGetCString, ctypes.c_bool, [ref, ctypes.c_char_p, whole, ctypes.c_uint32]),
                 (cf.CFGetTypeID, ctypes.c_ulong, [ref]),
@@ -833,16 +886,89 @@ def _note_tabs(app, seen):
     if not new:
         return
     tabs = {**{key: number for key, number in tabs.items() if key not in new}, **new}
-    path = tabs_path()
+    with contextlib.suppress(OSError, ValueError):
+        _write_beside(tabs_path(), {"app": app, "tabs": dict(list(tabs.items())[-TABS_KEPT:])})
+
+
+# Rex's windows as they were, to open them again: its server brings back sessions, tabs
+# and panes, and its app opens one window (2026-12-31). {"run": the app's run, "since":
+# when that began, "asked": when Rex was last asked for names, "windows": [the front one
+# first], "before": those of the run before, until they are back}. A window is {"number",
+# "name", "session", "label", "tab": "" when nothing says which, "frame", and "gone": since
+# when it is closed}.
+REX_WINDOW_GONE = 120.0         # Rex closes them one by one as it quits: until then a closed one counts
+REX_NAMES_EVERY = 15.0          # a name that changed costs some calls of Rex's tool
+REX_STILL_WANTED = 3600.0       # after so long in a run without them, you did without them
+REX_WINDOWS_BACK = 30.0
+
+
+def windows_path():
+    return os.path.join(os.path.dirname(tabs_path()), "rex-windows.json")
+
+
+def _windows_noted():
+    """The book, with what is not readable in it left out."""
+    def window(its):
+        try:
+            return (all(isinstance(its[key], str) for key in ("name", "session", "label", "tab"))
+                    and isinstance(its["number"], int) and len(its["frame"]) == 4
+                    and all(isinstance(n, (int, float)) for n in [*its["frame"], its.get("gone", 0)]))
+        except (KeyError, TypeError, AttributeError):
+            return False
+    try:
+        with open(windows_path(), encoding="utf-8") as f:
+            book = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        book = None
+    book = book if isinstance(book, dict) else {}
+    return {"run": book.get("run") if isinstance(book.get("run"), str) else "",
+            **{key: book.get(key) if isinstance(book.get(key), (int, float)) else 0 for key in ("since", "asked")},
+            **{key: [w for w in book.get(key) if window(w)] if isinstance(book.get(key), list) else []
+               for key in ("windows", "before")}}
+
+
+def _book_of(run, book, now):
+    """The book for this run of the app: at its first note, what the run before had
+    open is what was open before - with what that one still missed, if it was short."""
+    if book["run"] == run:
+        return book
+    had = [{key: value for key, value in w.items() if key != "gone"} for w in book["windows"]]
+    if book["before"] and now - book["since"] < REX_STILL_WANTED:
+        newer = {_shows(w): w for w in had}
+        older = {_shows(w) for w in book["before"]}
+        had = [w for w in had if _shows(w) not in older] + [newer.get(_shows(w), w) for w in book["before"]]
+    return {"run": run, "since": now, "asked": 0, "windows": [], "before": had}
+
+
+def _shows(window):
+    return window["session"], window["tab"]
+
+
+def _missing(book):
+    """Those of before that no window shows now, once each."""
+    open_now = [w for w in book["windows"] if "gone" not in w]
+    seen, tabs = {w["session"] for w in open_now}, {_shows(w) for w in open_now}
+    found = []
+    for w in book["before"]:
+        if _shows(w) not in tabs and (w["tab"] or w["session"] not in seen):
+            found.append(w)
+            tabs.add(_shows(w))
+    named = {w["session"] for w in found if w["tab"]}           # one of no known tab adds nothing to those
+    return [w for w in found if w["tab"] or w["session"] not in named]
+
+
+def _write_beside(path, what):
+    """Whole or not at all. OSError when it cannot be."""
     tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-            json.dump({"app": app, "tabs": dict(list(tabs.items())[-TABS_KEPT:])}, f)
+            json.dump(what, f)
         os.replace(tmp, path)
     except (OSError, ValueError):
         with contextlib.suppress(OSError):
             os.unlink(tmp)
+        raise
 
 
 def _unmarked(title):
@@ -1300,6 +1426,150 @@ class Rex(App):
                 with app_windows(app, time.monotonic() + deadline) as windows:
                     if windows is not None:
                         _note_tabs(app, self._names(windows))
+                        self._note_windows(app, windows, windows.end)
+
+    def note_windows(self, deadline):
+        """Note Rex's windows, to open them again after a restart (windows_back)."""
+        with contextlib.suppress(Exception):
+            end = time.monotonic() + deadline
+            app = min(self.pids_in(self._processes(end)[0]))
+            with app_windows(app, end) as windows:
+                if windows is not None:
+                    self._note_windows(app, windows, end)
+
+    def _note_windows(self, app, windows, end, ask=False):
+        """The book as it is now, and written when that is new. Rex says what a window
+        shows only by its name, and is asked which tab that is when it changed: now
+        and then, or at once (`ask`)."""
+        now, was = time.time(), _windows_noted()
+        book = dict(_book_of(f"{boot_id()}:{app}", was, now))
+        there = _frames(app)
+        if there is None:
+            return book
+        known, seen, sessions = {w["number"]: w for w in book["windows"]}, [], None
+        ask = ask or not 0 <= now - book["asked"] < REX_NAMES_EVERY
+        for window, name in windows.titles():
+            number, name = windows.number(window), _unmarked(name)
+            if number not in there or name.endswith(f" - {self.quick_session}"):
+                continue
+            its = known.get(number)
+            if ask and (its is None or its["name"] != name) and windows.shows_a_terminal(window):
+                with contextlib.suppress(_RexSaid, subprocess.TimeoutExpired):
+                    book["asked"] = now
+                    sessions = sessions or self._call(end, "session.list").get("sessions") or []
+                    its = self._tab_named(name, sessions, end) or its
+            if its is not None:
+                seen.append({**{key: value for key, value in its.items() if key != "gone"},
+                             "number": number, "frame": list(there[number])})
+        # Accessibility lists this desktop's: one on another is where it was, as long
+        # as the window server has it
+        listed = {w["number"] for w in seen}
+        for w in book["windows"]:
+            if w["number"] not in listed:
+                if w["number"] in there:
+                    seen.append({**w, "frame": list(there[w["number"]])})
+                elif now - w.get("gone", now) <= REX_WINDOW_GONE:
+                    seen.append({"gone": now, **w})
+        book["windows"] = seen
+        if book != was:
+            with contextlib.suppress(OSError, ValueError):
+                _write_beside(windows_path(), book)
+        return book
+
+    def _tab_named(self, name, sessions, end):
+        """The window with this name, as the book has it: its session and tab. None
+        when nothing proves the session. The tab is the one whose pane in front has
+        that title. Rex names a window by its program and folder when its pane has no
+        title, or one that a shell set: the only tab with none, or else the one its
+        session has in front."""
+        fits = [s for s in sessions if name.endswith(f" - {s.get('label')}") and s.get("label") != self.quick_session]
+        found, views, untitled = [], {}, {}
+        for session in fits:
+            sid = session["session_id"]
+            views[sid] = view = self._call(end, "session.view", {"session_id": sid})
+            for tab in view.get("windows") or []:
+                its = tab.get("focused_block_id") and self._name(session, tab["focused_block_id"], end)
+                if its == name:
+                    found.append((session, tab["window_id"]))
+                elif its == "":
+                    untitled.setdefault(sid, []).append(tab["window_id"])
+        if len({s["session_id"] for s, _tab in found or [(s, "") for s in fits]}) != 1:
+            return None
+        session, tab = found[0] if found else (fits[0], None)
+        if len(found) != 1:
+            bare = untitled.get(session["session_id"], [])
+            tab = bare[0] if len(bare) == 1 else views[session["session_id"]].get("active_window_id") or ""
+        return {"name": name, "session": session["session_id"], "label": session["label"], "tab": tab}
+
+    def windows_missing(self):
+        """How many windows were open before the restart and are not now, as noted."""
+        return len(_missing(_windows_noted()))
+
+    def windows_back(self, deadline=REX_WINDOWS_BACK):
+        """Open the windows that Rex had before the restart and that are missing: (how
+        many, why not all - or ""). None is closed, none that is there is moved, and no
+        session is made. A new window comes up with the tab of the one in front: only
+        when it is itself in front is Rex asked for its own tab."""
+        opened = []
+
+        def go(end):
+            table = self._processes(end)[0]
+            client, app = self._app_client(table, end), min(self.pids_in(table))
+            with self._one_tab_at_a_time(end), app_windows(app, end) as windows:
+                if windows is None:
+                    if not _missing(_book_of(f"{boot_id()}:{app}", _windows_noted(), time.time())):
+                        return ""
+                    raise _RexSaid("macOS does not let ccwho place Rex's windows here - Accessibility, in"
+                                   " System Settings > Privacy & Security, is off for this terminal")
+                book = self._note_windows(app, windows, end, ask=True)
+                tabs, left, gone = {}, [], []
+                for w in _missing(book):
+                    if w["session"] not in tabs:
+                        try:
+                            view = self._call(end, "session.view", {"session_id": w["session"]})
+                            tabs[w["session"]] = {tab.get("window_id") for tab in view.get("windows") or []}
+                        except _RexSaid as ex:
+                            if not ex.gone:
+                                raise
+                            tabs[w["session"]] = None
+                    if tabs[w["session"]] is None:
+                        gone += [w["label"]] * (w["label"] not in gone)
+                    else:
+                        left.append(w if w["tab"] in tabs[w["session"]] else {**w, "tab": ""})
+                left = _missing({**book, "before": left})
+                if left:
+                    self._refused(client, end)
+                    behind = self._front(end) or self._not_in_front(self.pids_in(table), end)
+                    if behind:
+                        raise _RexSaid(behind)
+                for w in reversed(left):
+                    self._open_again(client, app, windows, w, end)
+                    opened.append(w)
+                book = self._note_windows(app, windows, end, ask=True)
+                if book["before"]:
+                    with contextlib.suppress(OSError, ValueError):
+                        _write_beside(windows_path(), {**book, "before": []})
+                return f"not in Rex any more: {', '.join(gone)}" if gone else ""
+        said, trouble = self._within(deadline, go)
+        return len(opened), said or trouble
+
+    def _open_again(self, client, app, windows, its, end):
+        there = {windows.number(w) for w, _name in windows.titles()}
+        self._call(end, "client.perform", {"client_id": client, "action": "client.window.new"})
+        window = self._soon(end, lambda: next((w for w, _name in windows.titles()
+                                               if windows.number(w) not in there | {None}), None))
+        if window is None:
+            raise _RexSaid("Rex opened no new window")
+        if not self._soon(end, lambda: windows.in_front(window) or None):
+            raise _RexSaid("a new Rex window did not come to the front - it keeps the tab it has")
+        self._call(end, "client.perform", {
+            "client_id": client, "action": "session.select",
+            "args": {"session_id": its["session"], **({"window_id": its["tab"]} if its["tab"] else {})}})
+        place, number = _on_a_screen(its["frame"], _screens()), windows.number(window)
+        for _again in range(2):                 # it took a height and no width (2026-12-31)
+            windows.place(window, place)
+            if (_frames(app) or {}).get(number) == tuple(place):
+                break
 
     def _where(self, windows, session, last, sessions, end):
         """The window a tab of the session that none shows is to be shown in: the one

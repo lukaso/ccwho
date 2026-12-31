@@ -4729,7 +4729,7 @@ def restore(argv):
     if "--from" in argv:                    # its path is no mode: --from=--open
         at = argv.index("--from")
         argv = argv[:at] + argv[at + 2:]
-    modes = [m for m in ("--open", "--check", "--list") if m in argv]
+    modes = [m for m in ("--open", "--check", "--list", "--windows") if m in argv]
     extra = [a for a in argv if a != "--list"]
     if len(modes) > 1 or ("--list" in argv and (path is not None or extra)):
         print("ccwho restore: " + (f"{' and '.join(modes)} - one at a time" if len(modes) > 1
@@ -4741,6 +4741,17 @@ def restore(argv):
         return 2
     if "--list" in argv:
         return list_manifests()
+    if "--windows" in argv:
+        if path is not None:
+            print("ccwho restore: --windows opens the Rex windows the list noted - it takes no --from",
+                  file=sys.stderr)
+            return 2
+        opened, why = engine.terms.REX.windows_back()
+        if opened or not why:
+            print(f"opened {opened} Rex window(s) again" if opened else "no Rex window to open again")
+        if why:
+            print(f"ccwho restore: {why}", file=sys.stderr)
+        return 1 if why else 0
     if not path:
         d = restore_dir()
         try:
@@ -5054,9 +5065,10 @@ COMMAND_TAKES = {
              "usage: ccwho show [<session>] [--all] [--json] [--no-color]   what that session was working on;"
              " no session: this one, from inside a session"),
     "open": ((), (), None, OPEN_USAGE),
-    "restore": (("--open", "--check", "--list", "--no-color", "--no-links"), ("--from",), 0,
+    "restore": (("--open", "--check", "--list", "--windows", "--no-color", "--no-links"), ("--from",), 0,
                 "usage: ccwho restore [--open | --check] [--from PATH] [--no-color] [--no-links]\n"
-                "       ccwho restore --list"),
+                "       ccwho restore --list\n"
+                "       ccwho restore --windows"),
     "ps": (("--helpers", "--json", "--full"), ("--port",), 0, PS_USAGE),
     "kill": (("--pid",) + KILL_FLAGS, (), 1, KILL_USAGE),
     "clean": (("--mine",) + KILL_FLAGS, (), 0, CLEAN_USAGE),
@@ -5217,6 +5229,7 @@ def main(argv=None):
         print("       ccwho restore [--open] [--from PATH] [--no-color] [--no-links]  list it back / reopen them")
         print("       ccwho restore --check                      would it restore? (run BEFORE you reboot)")
         print("       ccwho restore --list                       every saved manifest, and what it holds")
+        print("       ccwho restore --windows                    open Rex's windows again (after a restart)")
         print("       ccwho ls [words] [--all] [--needs-you] [--json] [--named] [--no-color] [--no-links]  the table, or every session matching;")
         print("                                                  `ccwho` with options, or piped, is this")
         print("                                                  (--all: sessions a program started too;")

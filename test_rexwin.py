@@ -5,7 +5,9 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -38,6 +40,7 @@ class Rex:
         self.notices, self.away, self.now, self.permitted = set(), set(), 1000.0, True
         self.least_width, self.screens = 0, [(0, 0, 3000, 1800)]
         self.looked, self.silent, self.surprise, self.by_shell = 0, set(), False, set()
+        self.front, self.hangs, self.windows_left = {}, set(), 99
         T, me = terms, self
         testkit.patch(case, T, "boot_id", lambda: me.boot)
         testkit.patch(case, T, "_frames", lambda pid: {w[0]: tuple(w[3]) for w in me.windows} if pid == me.app else {})
@@ -75,8 +78,11 @@ class Rex:
             return {"sessions": [{"session_id": s, "label": label} for s, (label, _t) in self.sessions.items()]}
         if method == "session.view":
             tabs = self.sessions[args["session_id"]][1]
-            return {"active_window_id": list(tabs)[-1],
+            return {"active_window_id": self.front.get(args["session_id"], list(tabs)[-1]),
                     "windows": [{"window_id": t, "focused_block_id": "pane of " + t} for t in tabs]}
+        if method == "block.method" and args["block_id"].removeprefix("pane of ") in self.hangs:
+            time.sleep(max(0, end - time.monotonic()))
+            raise subprocess.TimeoutExpired("rex", 0)
         if method == "block.method" and args["block_id"].removeprefix("pane of ") in self.silent:
             raise terms._RexSaid("Rex could not do it (exit 1)")
         if method == "block.method":
@@ -88,7 +94,8 @@ class Rex:
         if self.surprise and args.get("action") == "client.window.new":
             self.away.clear()                   # macOS changed the desktop only now
             self.bring_up(self.surprise)
-        if args.get("action") == "client.window.new" and not self.no_window:
+        if args.get("action") == "client.window.new" and not self.no_window and self.windows_left:
+            self.windows_left -= 1
             front = self.windows[0] if self.windows else [0, *self.first(), None]
             self.opens(front[1], front[2], (30, 30, 1000, 800))
             if self.stays_behind:
@@ -96,6 +103,7 @@ class Rex:
         if args.get("action") == "session.select":
             sid, tab = args["args"]["session_id"], args["args"].get("window_id")
             self.windows[0][1:3] = [sid, tab or list(self.sessions[sid][1])[-1]]
+            self.front[sid] = self.windows[0][2]
         return {}
 
     def first(self):
@@ -141,6 +149,7 @@ class RexCase(unittest.TestCase):
         self.home = tempfile.mkdtemp()
         testkit.patch(self, terms, "tabs_path", lambda: os.path.join(self.home, "rex-tabs.json"))
         self.rex = Rex(self, json.loads(json.dumps(self.SESSIONS)))
+        testkit.patch(self, runner, "rex_windows_back", runner.rex_windows_back.real)
 
     @property
     def file(self):
@@ -223,6 +232,37 @@ class TestTheListNotesRexsWindows(RexCase):
             os.chmod(self.file, 0o600)
         with open(self.file, "rb") as f:
             self.assertEqual(f.read(), was)
+
+    def test_a_pane_that_hangs_hides_no_other_and_not_for_long(self):
+        self.rex.hangs.add("t:1")
+        self.rex.opens("s:work", "t:2")
+        self.rex.opens("s:home", "t:3")
+        began = time.monotonic()
+        terms.REX.note_windows(1.0)
+        self.assertLess(time.monotonic() - began, 0.9)
+        self.assertEqual([w[:2] for w in self.noted()], [("s:home", "t:3"), ("s:work", "t:2")])
+
+    def shells(self):
+        """Tabs t:1 to t:5 of one session, none with a title - as after a restart -
+        and windows on t:4 and t:5, noted as such."""
+        self.rex.sessions["s:work"] = ("work", {f"t:{n}": f"name {n}" for n in (1, 2, 4, 5)})
+        self.rex.opens("s:work", "t:4", (1, 2, 300, 400))
+        self.rex.opens("s:work", "t:5", (5, 6, 300, 400))
+        self.rex.front["s:work"] = "t:5"
+        self.note()
+        for tab in self.rex.sessions["s:work"][1]:
+            self.rex.sessions["s:work"][1][tab] = ""
+
+    def test_a_noted_tab_whose_title_goes_stays_noted(self):
+        self.shells()
+        self.note()
+        self.assertEqual({w[1] for w in self.noted()}, {"t:4", "t:5"})
+
+    def test_another_with_no_title_that_you_go_to_is_noted(self):
+        self.shells()
+        self.rex.windows[0][2] = self.rex.front["s:work"] = "t:2"
+        self.note()
+        self.assertEqual({w[1] for w in self.noted()}, {"t:4", "t:2"})
 
     def test_two_sessions_a_name_fits_are_told_apart_by_the_tab_s_title(self):
         self.rex.sessions["s:mine"] = ("my - work", {"t:9": "delta"})
@@ -502,6 +542,79 @@ class TestRexsWindowsAreOpenAgain(RexCase):
         self.assertEqual(terms.REX.windows_missing(), 0)
 
 
+    def bare(self):
+        """Three windows on tabs that have no title once Rex is back, and it opened none."""
+        self.rex.sessions["s:work"] = ("work", {f"t:{n}": f"name {n}" for n in range(1, 7)})
+        for n in (3, 4, 5):
+            self.rex.opens("s:work", f"t:{n}", (n, n, 300, 400))
+        self.note()
+        for tab in self.rex.sessions["s:work"][1]:
+            self.rex.sessions["s:work"][1][tab] = ""
+        self.rex.restarts()
+        return ["t:3", "t:4", "t:5"]
+
+    def test_what_was_opened_is_noted_as_that_with_no_title_too(self):
+        tabs = self.bare()
+        for n in (3, 4):
+            self.assertEqual(self.back(), (3, ""))
+            self.assertEqual([w[1] for w in self.rex.shown()], tabs)
+            self.note()
+            self.rex.restarts(boot=f"boot-{n}")
+
+    def test_after_a_stop_half_way_only_the_rest_is_opened(self):
+        tabs = self.bare()
+        self.rex.windows_left = 2
+        self.assertEqual(self.back(), (2, "Rex opened no new window"))
+        self.rex.windows_left = 9
+        self.assertEqual(self.back(), (1, ""))
+        self.assertEqual(sorted(w[1] for w in self.rex.shown()), tabs)
+
+    def test_a_restart_each_day_does_not_keep_them_for_ever(self):
+        self.three()
+        for day in range(6):
+            self.rex.restarts(boot=f"day {day}")
+            self.rex.opens("s:home", "t:3", self.A)
+            self.note()
+            self.rex.now += 86400.0
+        self.assertEqual((terms.REX.windows_missing(), self.back()), (0, (0, "")))
+
+    def test_one_that_was_back_and_you_closed_stays_closed_while_another_is_missing(self):
+        self.three()
+        self.rex.restarts()
+        self.rex.opens("s:home", "t:3", self.A)
+        self.rex.opens("s:work", "t:1", self.B)
+        self.note()
+        self.rex.windows.pop(0)
+        self.note()
+        self.note(after=terms.REX_WINDOW_GONE + 1)
+        self.assertEqual(terms.REX.windows_missing(), 1)
+        self.assertEqual(self.back(), (1, ""))
+        self.assertEqual(sorted(w[1] for w in self.rex.shown()), ["t:2", "t:3"])
+
+    def test_going_through_the_tabs_in_one_window_brings_no_other_back(self):
+        self.three()
+        self.rex.restarts()
+        self.rex.opens("s:home", "t:3", self.A)
+        for session, tab in (("s:work", "t:1"), ("s:work", "t:2"), ("s:home", "t:3")):
+            self.note()
+            self.rex.windows[0][1:3] = [session, tab]
+        self.note()
+        self.assertEqual(terms.REX.windows_missing(), 2)
+        self.assertEqual(self.back(), (2, ""))
+
+    def test_a_book_that_cannot_be_written_stops_no_window(self):
+        self.three()
+        self.rex.restarts()
+        with mock.patch.object(terms.os, "replace", side_effect=OSError(28, "full")):
+            self.assertEqual(self.back(), (3, ""))
+
+    def test_with_none_missing_the_app_is_not_asked(self):
+        self.three()
+        self.rex.refuses["client.list"] = "Rex could not do it (exit 1)"
+        self.assertEqual(self.back(), (0, ""))
+        self.rex.restarts()                                     # control
+        self.assertEqual(self.back(), (0, "Rex could not do it (exit 1)"))
+
     def far(self):
         """After the restart Rex's one window is on another desktop, unnoted."""
         self.three()
@@ -622,7 +735,7 @@ class TestRestoreOpenBringsTheWindowsToo(RexCase):
 
     def test_no_other_mode_moves_a_window(self):
         self.before_a_restart()
-        for argv in ((), ("--check",), ("--list",)):
+        for argv in ((), ("--check",), ("--list",), ("--from", "--open")):        # that one is a path
             self.assertEqual(self.restore(*argv), (0, "sessions\n", ""))
         self.assertEqual(self.rex.windows, [])
 
@@ -637,13 +750,15 @@ class TestRestoreOpenBringsTheWindowsToo(RexCase):
 
 
 class TestTheCommand(unittest.TestCase):
-    def setUp(self):
-        global terms
-        terms = engine.terms
+    def test_no_other_test_opens_a_window_of_the_real_rex(self):
+        with mock.patch.object(engine.terms.REX, "windows_back", side_effect=AssertionError("the real one")):
+            self.assertEqual(runner.rex_windows_back(), (0, ""))
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(runner.restore(["--windows"]), 0)
 
     def run_it(self, says, *argv):
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.object(terms.REX, "windows_back", lambda *a: says), \
+        with mock.patch.object(runner, "rex_windows_back", lambda *a: says), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             rc = runner.restore(list(argv))
         return rc, out.getvalue(), err.getvalue()

@@ -4746,7 +4746,7 @@ def restore(argv):
             print("ccwho restore: --windows opens the Rex windows the list noted - it takes no --from",
                   file=sys.stderr)
             return 2
-        opened, why = engine.terms.REX.windows_back()
+        opened, why = rex_windows_back()
         if opened or not why:
             print(f"opened {opened} Rex window(s) again" if opened else "no Rex window to open again")
         if why:
@@ -5150,14 +5150,19 @@ def _arg(argv, flag, default):
     return default
 
 
+def rex_windows_back(noted_only=False):
+    """Rex.windows_back(); (0, "") when there is nothing to open, for `noted_only`."""
+    rex = engine.terms.REX
+    return rex.windows_back() if not noted_only or rex.windows_to_mind() else (0, "")
+
+
 def restore_all(argv):
     """`ccwho restore`, and with --open Rex's windows after the sessions: Rex's server
     brings its tabs back, and its app opens one window. Only when some were noted, and
     Rex is open: of a session it had, restore() says to open Rex."""
     rc = restore(argv)
-    rex = engine.terms.REX
-    if "--open" in argv and rc != 2 and rex.windows_to_mind():
-        opened, why = rex.windows_back()
+    if rc != 2 and any(arg == "--open" and before != "--from" for before, arg in zip(["", *argv], argv)):
+        opened, why = rex_windows_back(noted_only=True)
         if opened:
             print(f"opened {opened} Rex window(s) again")
         if why:

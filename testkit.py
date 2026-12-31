@@ -31,6 +31,14 @@ def pin_ccwho_dir(runner):
             return os.path.join(runner.ccwho_dir(), "directory")
         pinned.real = real_dir          # a test of the folder rule itself calls this
         eng.directory_dir = pinned
+    # no test opens a window of the Rex you work in: one did ask it (2026-12-31).
+    # A test with a Rex of its own puts the real one back (test_rexwin)
+    opens = getattr(runner, "rex_windows_back", None)
+    if opens is not None:
+        def none_to_open(noted_only=False):
+            return 0, ""
+        none_to_open.real = opens
+        runner.rex_windows_back = none_to_open
     # and what the list notes of Rex's windows (ccwho_terms.tabs_path)
     its = getattr(eng, "terms", None)
     real_tabs = getattr(its, "tabs_path", None)
@@ -39,6 +47,8 @@ def pin_ccwho_dir(runner):
 
     def undo():
         runner.ccwho_dir = real
+        if opens is not None:
+            runner.rex_windows_back = opens
         if real_tabs is not None:
             its.tabs_path = real_tabs
         if real_dir is not None:

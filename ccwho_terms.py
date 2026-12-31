@@ -891,12 +891,12 @@ def _note_tabs(app, seen):
 
 
 # Rex's windows as they were, to open them again: its server brings back sessions, tabs
-# and panes, and its app opens one window (2026-12-31). {"run": the app's run, "since":
-# when that began, "asked": when Rex was last asked for names, "looked": were the other
-# desktops looked at, "windows": [the front one
-# first], "before": those of the run before, until they are back}. A window is {"number",
-# "name", "session", "label", "tab": "" when nothing says which, "frame", and "gone": since
-# when it is closed}.
+# and panes, and its app opens one window (2026-12-31). {"run": the app's run, "asked":
+# when Rex was last asked for names, "looked": were the other desktops looked at,
+# "windows": [the front one first], "before": those of the run before, until they are
+# back}. A window is {"number", "name", "session", "label", "tab": "" when nothing says
+# which, "frame"}, and "gone": since when it is closed; one of before has "missing": since
+# when, and "back": the number of the window of this run that has it.
 REX_WINDOW_GONE = 120.0         # Rex closes them one by one as it quits: until then a closed one counts
 REX_NAMES_EVERY = 15.0          # a name that changed costs some calls of Rex's tool
 REX_STILL_WANTED = 3 * 86400.0  # after so long in a run without them, you did without them: a weekend counts
@@ -914,7 +914,7 @@ def _windows_noted():
         try:
             return (all(isinstance(its[key], str) for key in ("name", "session", "label", "tab"))
                     and isinstance(its["number"], int) and len(its["frame"]) == 4
-                    and all(isinstance(n, (int, float)) for n in [*its["frame"], its.get("gone", 0)]))
+                    and all(isinstance(n, (int, float)) for n in [*its["frame"], *(its.get(key, 0) for key in ("gone", "missing", "back"))]))
         except (KeyError, TypeError, AttributeError):
             return False
     try:
@@ -924,7 +924,7 @@ def _windows_noted():
         book = None
     book = book if isinstance(book, dict) else {}
     return {"run": book.get("run") if isinstance(book.get("run"), str) else "", "looked": book.get("looked") is True,
-            **{key: book.get(key) if isinstance(book.get(key), (int, float)) else 0 for key in ("since", "asked")},
+            "asked": book.get("asked") if isinstance(book.get("asked"), (int, float)) else 0,
             **{key: [w for w in book.get(key) if window(w)] if isinstance(book.get(key), list) else []
                for key in ("windows", "before")}}
 
@@ -934,12 +934,20 @@ def _book_of(run, book, now):
     open is what was open before - with what that one still missed, if it was short."""
     if book["run"] == run:
         return book
-    had = [{key: value for key, value in w.items() if key != "gone"} for w in book["windows"]]
-    if book["before"] and now - book["since"] < REX_STILL_WANTED:
-        newer = {_shows(w): w for w in had}
-        older = {_shows(w) for w in book["before"]}
-        had = [w for w in had if _shows(w) not in older] + [newer.get(_shows(w), w) for w in book["before"]]
-    return {"run": run, "since": now, "asked": 0, "looked": False, "windows": [], "before": had}
+    had = [{**{key: value for key, value in w.items() if key != "gone"}, "missing": now} for w in book["windows"]]
+    newer, older, before = {_shows(w): w for w in had}, set(), []
+    for w in book["before"]:            # in their order; not one that was back, and that you closed
+        older.add(_shows(w))
+        if _shows(w) in newer:
+            before.append(newer[_shows(w)])
+        elif "back" not in w and _wanted(w, now):
+            before.append(w)
+    return {"run": run, "asked": 0, "looked": False, "windows": [],
+            "before": [w for w in had if _shows(w) not in older] + before}
+
+
+def _wanted(window, now):
+    return now - window.get("missing", now) < REX_STILL_WANTED
 
 
 def _shows(window):
@@ -947,16 +955,33 @@ def _shows(window):
 
 
 def _missing(book):
-    """Those of before that no window shows now, once each."""
-    open_now = [w for w in book["windows"] if "gone" not in w]
-    seen, tabs = {w["session"] for w in open_now}, {_shows(w) for w in open_now}
-    found = []
+    """Those of before that no window has had since, once each."""
+    seen, found = {w["session"] for w in book["windows"] if "gone" not in w}, []
+    seen |= {w["session"] for w in book["before"] if w["tab"]}      # one of no known tab adds nothing to those
+    tabs = {_shows(w) for w in book["before"] if "back" in w}
     for w in book["before"]:
         if _shows(w) not in tabs and (w["tab"] or w["session"] not in seen):
             found.append(w)
             tabs.add(_shows(w))
-    named = {w["session"] for w in found if w["tab"]}           # one of no known tab adds nothing to those
-    return [w for w in found if w["tab"] or w["session"] not in named]
+    return found
+
+
+def _back(book):
+    """Note which of before are back: a window has one, the tab it shows - and one you
+    close stays closed. One that shows another tab now is not that one any more: you
+    went through the tabs in the only window there is."""
+    shows = {w["number"]: _shows(w) for w in book["windows"]}
+    before = [{key: value for key, value in w.items()
+               if key != "back" or shows.get(value, _shows(w)) == _shows(w)} for w in book["before"]]
+    has = {w["back"] for w in before if "back" in w}
+    for w in before:
+        number = next((n for n, its in shows.items() if its == _shows(w) and n not in has), None)
+        if "back" not in w and number is not None:
+            w["back"] = number
+            has.add(number)
+    book["before"] = before
+    if not _missing(book):
+        book["before"] = []         # all back
 
 
 def _write_beside(path, what):
@@ -1449,7 +1474,7 @@ class Rex(App):
         there = _frames(app)
         if there is None:
             return book
-        known, seen, sessions = {w["number"]: w for w in book["windows"]}, [], None
+        known, seen, tabs = {w["number"]: w for w in book["windows"]}, [], {}
         listed = windows.titles()
         if _missing(book) and (ask or not book["looked"]):
             # one of them may be open on another desktop. It takes time: once, in a scan
@@ -1464,10 +1489,9 @@ class Rex(App):
             if ask and (its is None or its["name"] != name) and windows.shows_a_terminal(window):
                 with contextlib.suppress(_RexSaid, subprocess.TimeoutExpired):
                     book["asked"] = now
-                    sessions = sessions or self._call(end, "session.list").get("sessions") or []
                     taken = {_shows(w) for w in [*seen, *(w for w in book["windows"] if w["number"] in there)]
                              if w["number"] != number}
-                    its = self._tab_named(name, sessions, taken, end) or its
+                    its = self._tab_named(name, tabs, taken, (its or {}).get("tab"), end) or its
             if its is not None:
                 seen.append({**{key: value for key, value in its.items() if key != "gone"},
                              "number": number, "frame": list(there[number])})
@@ -1481,43 +1505,55 @@ class Rex(App):
                 elif now - w.get("gone", now) <= REX_WINDOW_GONE:
                     seen.append({"gone": now, **w})
         book["windows"] = seen
-        if not _missing(book):
-            book["before"] = []         # all back: one that closes from now on, you closed
+        _back(book)
         if book != was:
             with contextlib.suppress(OSError, ValueError):
                 _write_beside(windows_path(), book)
         return book
 
-    def _tab_named(self, name, sessions, taken, end):
+    def _tabs_of(self, sid, end):
+        """(the tab it has in front, {its tabs: the title of the pane in front, "" when Rex
+        names a window by something else, None when nothing says}). All at once, and one
+        that hangs does not use up the time."""
+        view = self._call(end, "session.view", {"session_id": sid})
+        tabs = {tab["window_id"]: tab.get("focused_block_id") for tab in view.get("windows") or []}
+        now = time.monotonic()
+        end = min(now + REX_PANE_WAIT, now + (end - now) / 2)
+
+        def title(block):
+            with contextlib.suppress(_RexSaid, subprocess.TimeoutExpired):
+                if block:
+                    return self._names_a_window(self._call(end, "block.method", {
+                        "session_id": sid, "block_id": block, "method": "title"}))
+            return None
+        with concurrent.futures.ThreadPoolExecutor(8) as pool:
+            return view.get("active_window_id") or "", dict(zip(tabs, pool.map(title, tabs.values())))
+
+    def _tab_named(self, name, known, taken, was, end):
         """The window with this name, as the book has it: its session and tab. None
         when nothing proves the session. The tab is the one whose pane in front has
         that title. Rex names a window by its program and folder when its pane has no
         title, or one that a shell set: a tab with none, or else the one its session has
-        in front. Of several it is one that no other window shows (`taken`), and the one
-        its session has in front before the others."""
-        fits = [s for s in sessions if name.endswith(f" - {s.get('label')}") and s.get("label") != self.quick_session]
-        found, views, untitled = [], {}, {}
-        for session in fits:
-            sid = session["session_id"]
-            views[sid] = view = self._call(end, "session.view", {"session_id": sid})
-            for tab in view.get("windows") or []:
-                its = None
-                with contextlib.suppress(_RexSaid):         # one that does not say hides no other
-                    if tab.get("focused_block_id"):
-                        its = self._names_a_window(self._call(end, "block.method", {
-                            "session_id": sid, "block_id": tab["focused_block_id"], "method": "title"}))
-                if its == "":
-                    untitled.setdefault(sid, []).append(tab["window_id"])
-                elif its and _unmarked(f"{its} - {session.get('label')}") == name:
-                    found.append((session, tab["window_id"]))
+        in front. Of several: the one its session has in front, when no other window
+        shows it (`taken`), or else the one it had (`was`), or one that none shows.
+        `known` keeps what Rex said, for the next window."""
+        if "sessions" not in known:
+            known["sessions"] = self._call(end, "session.list").get("sessions") or []
+        fits = [s for s in known["sessions"]
+                if name.endswith(f" - {s.get('label')}") and s.get("label") != self.quick_session]
+        for sid in {s["session_id"] for s in fits} - set(known):
+            known[sid] = self._tabs_of(sid, end)
+        found = [(s, tab) for s in fits for tab, title in known[s["session_id"]][1].items()
+                 if title and _unmarked(f"{title} - {s['label']}") == name]
         if len({s["session_id"] for s, _tab in found or [(s, "") for s in fits]}) != 1:
             return None
         session = found[0][0] if found else fits[0]
         sid = session["session_id"]
-        front = views[sid].get("active_window_id") or ""
-        tab = min([tab for _s, tab in found] or untitled.get(sid) or [front],
-                  key=lambda tab: ((sid, tab) in taken, tab != front))
-        return {"name": name, "session": session["session_id"], "label": session["label"], "tab": tab}
+        front, titles = known[sid]
+        tab = min([tab for _s, tab in found] or [tab for tab, title in titles.items() if title == ""]
+                  or [front, *(tab for tab in titles if tab == was)],
+                  key=lambda tab: (tab != front or (sid, tab) in taken, tab != was, (sid, tab) in taken))
+        return {"name": name, "session": sid, "label": session["label"], "tab": tab}
 
     def windows_to_mind(self, deadline=5.0):
         """Is Rex open, and were windows of it noted? Else there is nothing to open again."""
@@ -1532,8 +1568,8 @@ class Rex(App):
     def windows_missing(self):
         """How many windows were open before the restart and are not now, as noted -
         none once you have worked long enough without them."""
-        book = _windows_noted()
-        return len(_missing(book)) if 0 <= time.time() - book["since"] < REX_STILL_WANTED else 0
+        now = time.time()
+        return sum(_wanted(w, now) for w in _missing(_windows_noted()))
 
     def windows_back(self, deadline=REX_WINDOWS_BACK):
         """Open the windows that Rex had before the restart and that are missing: (how
@@ -1544,7 +1580,9 @@ class Rex(App):
 
         def go(end):
             table = self._processes(end)[0]
-            client, app = self._app_client(table, end), min(self.pids_in(table))
+            app = min(self.pids_in(table), default=None)
+            if app is None:
+                raise _RexSaid("Rex is not open - open it, then try again")
             with self._one_tab_at_a_time(end), app_windows(app, end) as windows:
                 if windows is None:
                     if not _missing(_book_of(f"{boot_id()}:{app}", _windows_noted(), time.time())):
@@ -1568,13 +1606,20 @@ class Rex(App):
                         left.append(w if w["tab"] in tabs[w["session"]] else {**w, "tab": ""})
                 left = _missing({**book, "before": left})
                 if left:
+                    client = self._app_client(table, end)
                     self._refused(client, end)
                     behind = self._front(end) or self._not_in_front(self.pids_in(table), end)
                     if behind:
                         raise _RexSaid(behind)
                 for w in reversed(left):
-                    self._open_again(client, app, windows, w, end)
+                    number = self._open_again(client, app, windows, w, end)
                     opened.append(w)
+                    # what it has is known now, and no name may say it later
+                    book["windows"].insert(0, {**{key: w[key] for key in ("session", "label", "tab", "frame")},
+                                               "number": number, "name": ""})
+                    _back(book)
+                    with contextlib.suppress(OSError, ValueError):
+                        _write_beside(windows_path(), book)
                 book = self._note_windows(app, windows, end, ask=True)
                 if book["before"]:
                     with contextlib.suppress(OSError, ValueError):
@@ -1603,6 +1648,7 @@ class Rex(App):
             windows.place(window, place)
             if (_frames(app) or {}).get(number) == tuple(place):
                 break
+        return number
 
     def _where(self, windows, session, last, sessions, end):
         """The window a tab of the session that none shows is to be shown in: the one

@@ -515,8 +515,8 @@ def show(argv):
 
 
 UI_RESTART = 42             # what ccwho_ui exits with when you press R
-UI_SHELL = 44               # ... and ctrl+q, when run_ui says it knows it
-HIDE_WAIT = 5.0             # seconds Rex gets to hide its quick terminal
+UI_HIDDEN = 44              # ... and when q hid the pane that run_ui named
+SHOWN_WAIT = 2.0            # seconds to learn if Rex's quick terminal is shown
 
 
 def find_uv():
@@ -594,26 +594,27 @@ def in_rex_pane(env):
 
 def live_list():
     """Bare `ccwho`. Rex's hotkey only shows and hides its quick terminal: it
-    runs nothing, and tells nobody. So there q hides it, and this waits in it
-    for the focus and starts the list again, from the code on disk - as q and the
-    hotkey do in iTerm2. Ctrl+Q, or a Rex that does not hide it, ends in the shell."""
-    block = in_rex_pane(os.environ)
-    if not block:
+    runs nothing, and tells nobody. So there the list hides it on q, and this waits
+    in it for the focus and starts the list again, from the code on disk - as q and
+    the hotkey do in iTerm2. Ctrl+Q, or a Rex that does not hide it, ends in the shell."""
+    pane = in_rex_pane(os.environ)
+    if not pane:
         return run_ui()
-    rc = run_ui(ctrl_q=True)
-    if rc:
-        return 0 if rc == UI_SHELL else rc
-    if wait_to_be_shown(lambda: engine.terms.REX.hide_quick(block, HIDE_WAIT)):
-        os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])
+    rc = run_ui(hides=pane)
+    if rc != UI_HIDDEN:
+        return rc
+    if wait_to_be_shown(lambda: engine.terms.REX.quick_is_shown(SHOWN_WAIT)):
+        os.execv(sys.executable, [sys.executable, *sys.argv])
     return 0
 
 
-FOCUS_IN, FOCUS_OUT = b"\x1b[I", b"\x1b[O"
+FOCUS_OUT = b"\x1b[O"            # and ESC [ I when it gets the focus
 
 
-def wait_to_be_shown(hide):
-    """Hide the window with `hide()` and wait until it has the focus again, or a
-    key: True. False for ctrl-C and ctrl-D, and when it was not hidden."""
+def wait_to_be_shown(is_shown):
+    """Wait in a hidden window until it has the focus again, or a key: True.
+    False for ctrl-C and ctrl-D. It may be shown already: the list takes a
+    while to end, so `is_shown()` is asked once, after the terminal is."""
     fd = sys.stdin.fileno()
     try:
         before = termios.tcgetattr(fd)
@@ -625,12 +626,10 @@ def wait_to_be_shown(hide):
         sys.stdout.flush()
     try:
         tty.setcbreak(fd)
-        say("\x1b[?1004h")              # the terminal says when it gets and loses the focus
-        if not hide():
-            return False
-        # it may have said at once that it has the focus: from before it was hidden
-        termios.tcflush(fd, termios.TCIFLUSH)
-        say("ccwho: the hotkey, or any key, opens the list again - Ctrl+C for the shell")
+        # the terminal says when it gets and loses the focus
+        say("\x1b[?1004h\r\x1b[Kccwho: the hotkey, or any key, opens the list again - Ctrl+C for the shell")
+        if is_shown():
+            return True
         got = b""
         while True:
             more = os.read(fd, 1024)
@@ -648,7 +647,7 @@ def wait_to_be_shown(hide):
         termios.tcsetattr(fd, termios.TCSADRAIN, before)
 
 
-def run_ui(ctrl_q=False):
+def run_ui(hides=""):
     """Hand over to the TUI. uv fetches Textual from the script's own header, so
     there is no virtualenv to make - but if uv is missing, say that in one line
     rather than dying in an import."""
@@ -663,7 +662,7 @@ def run_ui(ctrl_q=False):
         return 1
     while True:
         done = subprocess.run([uv, "run", "--quiet", "--script", ui],
-                              env={**os.environ, "CCWHO_CTRL_Q": "1"} if ctrl_q else None)
+                              env={**os.environ, "CCWHO_HIDE_PANE": hides} if hides else None)
         if done.returncode != UI_RESTART:
             return done.returncode
         # R: the code on disk changed under a window that stays open for days

@@ -5423,9 +5423,9 @@ class TestQInRexsQuickTerminal(unittest.TestCase):
 
     REX = {"TERM_PROGRAM": "rex", "REX_BLOCK": "block:q"}
 
-    def bare(self, env, ends, shown=True, hides=True):
-        """(exit code, how the list was run, what was hidden, what was exec'd)."""
-        ran, hid, execed = [], [], []
+    def bare(self, env, ends, shown=True):
+        """(exit code, how the list was run, what was exec'd)."""
+        ran, execed = [], []
 
         class Execed(BaseException):
             pass
@@ -5435,46 +5435,46 @@ class TestQInRexsQuickTerminal(unittest.TestCase):
             raise Execed
         env = {**{k: v for k, v in os.environ.items() if k not in ("TERM_PROGRAM", "REX_BLOCK", "TMUX", "STY")}, **env}
         testkit.patch(self, runner, "run_ui", lambda **kw: ran.append(kw) or ends)
-        testkit.patch(self, runner, "wait_to_be_shown", lambda hide: hide() and shown)
-        testkit.patch(self, runner.engine.terms.REX, "hide_quick", lambda block, deadline: hid.append(block) or hides)
+        testkit.patch(self, runner, "wait_to_be_shown", lambda is_shown: shown)
         testkit.patch(self, runner.os, "execv", execv)
         with mock.patch.dict(os.environ, env, clear=True), \
                 mock.patch.object(sys, "stdout", mock.Mock(isatty=lambda: True)), \
-                mock.patch.object(sys, "orig_argv", ["python3", "/x/ccwho"]):
+                mock.patch.object(sys, "argv", ["/x/ccwho"]):
+            # macOS's own Python is 3.9, and has no orig_argv (review)
+            orig_argv = sys.__dict__.pop("orig_argv", None)
             try:
                 rc = runner.main([])
             except Execed:
                 rc = None
-        return rc, ran, hid, execed
+            finally:
+                if orig_argv is not None:
+                    sys.orig_argv = orig_argv
+        return rc, ran, execed
+
+    HIDES = [{"hides": "block:q"}]
 
     def test_the_list_starts_again_from_the_code_on_disk_when_it_is_shown(self):
-        rc, ran, hid, execed = self.bare(self.REX, 0)
-        self.assertEqual((rc, ran, hid), (None, [{"ctrl_q": True}], ["block:q"]))
-        self.assertEqual(execed, [(sys.executable, [sys.executable, "/x/ccwho"])])
+        self.assertEqual(self.bare(self.REX, runner.UI_HIDDEN),
+                         (None, self.HIDES, [(sys.executable, [sys.executable, "/x/ccwho"])]))
 
-    def test_what_hides_nothing_ends_in_the_shell_as_before(self):
-        self.assertEqual(self.bare(self.REX, 0, hides=False)[::3], (0, []))
-        self.assertEqual(self.bare(self.REX, 0, shown=False)[::3], (0, []))
-
-    def test_ctrl_q_and_an_error_end_in_the_shell(self):
-        for ends, rc in ((runner.UI_SHELL, 0), (1, 1)):
-            self.assertEqual(self.bare(self.REX, ends), (rc, [{"ctrl_q": True}], [], []))
+    def test_what_hid_nothing_ends_in_the_shell_as_before(self):
+        for ends, shown, rc in ((0, True, 0), (1, True, 1), (runner.UI_HIDDEN, False, 0)):
+            self.assertEqual(self.bare(self.REX, ends, shown), (rc, self.HIDES, []))
 
     def test_anywhere_else_q_only_quits(self):
         for env in ({}, {"TERM_PROGRAM": "iTerm.app", "REX_BLOCK": "block:q"},
                     {"TERM_PROGRAM": "rex"}, {**self.REX, "TMUX": "/tmp/x,1,0"}, {**self.REX, "STY": "1.x"}):
             with self.subTest(env):
-                self.assertEqual(self.bare(env, 0), (0, [{}], [], []))
+                self.assertEqual(self.bare(env, 0), (0, [{}], []))
 
-
-    def test_the_list_is_told_to_say_ctrl_q_only_here(self):
-        for asked, said in ((True, "1"), (False, None)):
+    def test_the_list_is_told_which_pane_only_here(self):
+        for asked, said in (({"hides": "block:q"}, "block:q"), ({}, None)):
             envs = []
             testkit.patch(self, runner, "find_uv", lambda: "/x/uv")
             testkit.patch(self, runner.subprocess, "run", lambda argv, env=None, **kw: envs.append(env)
                           or subprocess.CompletedProcess(argv, 0))
-            self.assertEqual(runner.run_ui(ctrl_q=asked), 0)
-            self.assertEqual([(e or {}).get("CCWHO_CTRL_Q") for e in envs], [said])
+            self.assertEqual(runner.run_ui(**asked), 0)
+            self.assertEqual([(e or {}).get("CCWHO_HIDE_PANE") for e in envs], [said])
 
 
 class TestTheWaitToBeShown(unittest.TestCase):
@@ -5483,17 +5483,16 @@ class TestTheWaitToBeShown(unittest.TestCase):
     # a test run in the background ignores ctrl-C, and so would its child
     CHILD = ("import signal; signal.signal(signal.SIGINT, signal.default_int_handler)\n"
              "import sys, time; sys.path.insert(0, {here!r}); import ccwho\n"
-             "def hide():\n    time.sleep(0.3); print('HIDDEN', flush=True); return {hides}\n"
-             "print('SAID', ccwho.wait_to_be_shown(hide), flush=True)\n"
+             "print('SAID', ccwho.wait_to_be_shown(lambda: {shown}), flush=True)\n"
              "import termios; f = termios.tcgetattr(0)[3]\n"
              "print('ECHO', bool(f & termios.ECHO), bool(f & termios.ICANON), flush=True)")
 
-    def ends(self, *sent, hides=True, early=b""):
+    def ends(self, *sent, shown=False):
         """What the wait says after each of `sent`: None while it still waits."""
         pid, fd = pty.fork()
         if not pid:
             os.execv(sys.executable, [sys.executable, "-B", "-c", self.CHILD.format(
-                here=os.path.dirname(os.path.realpath(__file__)), hides=hides)])
+                here=os.path.dirname(os.path.realpath(__file__)), shown=shown)])
         self.addCleanup(os.close, fd)
         self.addCleanup(lambda: os.waitpid(pid, 0))
         self.addCleanup(lambda: os.kill(pid, signal.SIGKILL))
@@ -5508,16 +5507,14 @@ class TestTheWaitToBeShown(unittest.TestCase):
                     except OSError:
                         break
             return until in self.out
-        self.assertTrue(read(b"\x1b[?1004h", 15), self.out)
-        os.write(fd, early)
-        self.assertTrue(read(b"HIDDEN", 15), self.out)
         said = []
-        for one in sent:
-            time.sleep(0.2)
+        if sent:
+            self.assertTrue(read(b"any key", 15), self.out)
+        for i, one in enumerate(sent, 1):
             os.write(fd, one)
-            said.append(b"SAID True" in self.out if read(b"SAID", 0.5 if one != sent[-1] else 10) else None)
+            said.append(b"SAID True" in self.out if read(b"SAID", 10 if i == len(sent) else 0.5) else None)
         if not sent:
-            read(b"SAID", 10)
+            read(b"SAID", 15)
         read(b"ECHO", 5)
         return said
 
@@ -5532,19 +5529,15 @@ class TestTheWaitToBeShown(unittest.TestCase):
     def test_a_signal_that_comes_in_two_parts(self):
         self.assertEqual(self.ends(b"\x1b[O\x1b[", b"I"), [None, True])
 
-    def test_the_focus_it_had_before_it_was_hidden_does_not_count(self):
-        # a terminal may say at once that it has the focus
-        self.assertEqual(self.ends(b"\x1b[O", b"\x1b[I", early=b"\x1b[I"), [None, True])
-
     def test_any_key_opens_the_list_and_ctrl_c_or_d_the_shell(self):
         self.assertEqual(self.ends(b" "), [True])
         for key in (b"\x03", b"\x04"):
             self.assertEqual(self.ends(key), [False], key)
             self.left_as_it_was()
 
-    def test_what_was_not_hidden_is_not_waited_for(self):
-        self.ends(hides=False)
-        self.assertIn(b"SAID False", self.out)
+    def test_one_that_was_shown_again_before_the_wait_is_not_waited_for(self):
+        self.ends(shown=True)
+        self.assertIn(b"SAID True", self.out)
         self.left_as_it_was()
 
 

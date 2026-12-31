@@ -586,11 +586,11 @@ _UTF8 = 0x08000100              # kCFStringEncodingUTF8
 _CORE_FOUNDATION = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
 
 
-def _all_windows():
+def _all_windows(on_screen_only=False):
     """(pid, layer, width, height) of each window, by the window server's word -
     no permission is needed for that much - or None when it cannot be asked.
-    Not only those on the screen: one that is minimized, or on another desktop,
-    is a window its app may have to show."""
+    Not only those on the screen, unless asked: one that is minimized, or on
+    another desktop, is a window its app may have to show."""
     ref, number = ctypes.c_void_p, 4                    # kCFNumberSInt64Type
     try:
         cg, cf = ctypes.CDLL(_CORE_GRAPHICS), ctypes.CDLL(_CORE_FOUNDATION)
@@ -606,7 +606,7 @@ def _all_windows():
         owner, layer, bounds = (ref.in_dll(cg, "kCGWindow" + name) for name in ("OwnerPID", "Layer", "Bounds"))
     except (OSError, AttributeError, ValueError):
         return None
-    listed = cg.CGWindowListCopyWindowInfo(16, 0)       # all of them, without the desktop
+    listed = cg.CGWindowListCopyWindowInfo(16 | bool(on_screen_only), 0)    # 16: without the desktop
     if not listed:
         return None
 
@@ -1172,8 +1172,8 @@ class Rex(App):
 
     def hide_quick(self, block, deadline):
         """Hide the quick terminal, if this pane is the only one in it: True
-        once Rex did. The one action Rex has for it shows it when it is hidden,
-        so this is for a pane that you type in."""
+        once it is hidden. The one action Rex has for it shows it when it is
+        hidden, and you may have hidden it since: macOS is asked just before."""
         def go(end):
             said = self._call(end, "target.resolve", {"kinds": ["session"], "queries": [block]})
             its = next((r["target"] for r in said.get("results") or [] if r.get("target")), {})
@@ -1182,10 +1182,25 @@ class Rex(App):
             said = self._call(end, "session.list_blocks", {"session_id": its["session_id"]})
             if [b["block_id"] for b in said.get("blocks") or [] if b.get("window_id")] != [block]:
                 return False
-            client = self._app_client(self._processes(end)[0], end)
-            self._call(end, "client.perform", {"client_id": client, "action": "client.quick_terminal.toggle"})
+            table, _rows = self._processes(end)
+            client = self._app_client(table, end)
+            apps = self.pids_in(table)
+            if self._quick_in(_all_windows(on_screen_only=True), apps) or not self._quick_in(_all_windows(), apps):
+                self._call(end, "client.perform", {"client_id": client, "action": "client.quick_terminal.toggle"})
             return True
         return bool(self._within(deadline, go)[0])
+
+    def quick_is_shown(self, deadline):
+        """Is the quick terminal on the screen now? False when nothing says so."""
+        return bool(self._within(deadline, lambda end: self._quick_in(
+            _all_windows(on_screen_only=True), self.pids_in(self._processes(end)[0])))[0])
+
+    @staticmethod
+    def _quick_in(windows, apps):
+        """It is the app's one large window above the others (layer 3; measured
+        2026-12-31, app 1.0.2)."""
+        return any(pid in apps and layer > 0 and min(wide, high) >= WINDOW_SIZE
+                   for pid, layer, wide, high in windows or [])
 
     def _refused(self, client, end):
         """Raises what Rex refuses with, before the screen moves."""

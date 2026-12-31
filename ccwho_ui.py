@@ -1174,7 +1174,7 @@ class CcwhoUi(App):
         Binding("z", "unpark", "unpark"),
         Binding("r", "restart", "restart", show=False),
         Binding("q", "quit", "quit"),
-        # to the shell: in Rex's quick terminal q hides the window (ccwho.live_list)
+        # to the shell: in Rex's quick terminal q hides the window (main)
         Binding("ctrl+q", "quit_to_shell", "", show=False, priority=True),
     ]
 
@@ -4051,6 +4051,9 @@ def tell_crash(error, code):
         print(f"ccwho: the list stopped on an error - it is kept in {path}", file=sys.stderr)
 
 
+HIDE_WAIT = 5.0             # seconds Rex gets to hide its quick terminal
+
+
 def main(app=None, headless=False):
     app = CcwhoUi() if app is None else app
     try:
@@ -4060,8 +4063,6 @@ def main(app=None, headless=False):
         raise
     if result == "restart":
         return 42                   # the runner re-execs on 42
-    if result == "shell" and os.environ.get("CCWHO_CTRL_Q"):
-        return 44                   # only to a runner that knows it (ccwho.run_ui)
     code = app.return_code
     if code:
         # Textual printed its traceback and ended. Not 0: the hotkey window
@@ -4069,6 +4070,14 @@ def main(app=None, headless=False):
         # first error for run_test to raise again
         tell_crash(getattr(app, "_exception", None), code)
         return code
+    pane = os.environ.get("CCWHO_HIDE_PANE")
+    if pane and result != "shell":
+        # q in Rex's quick terminal. Hidden from here: a scan that is still out
+        # held the end of this process for up to 11 s (measured 2026-12-31)
+        print("ccwho: closing the list", end="", flush=True)
+        if engine.terms.REX.hide_quick(pane, HIDE_WAIT):
+            return 44               # the runner waits until it is shown (ccwho.live_list)
+        print("\r\x1b[K", end="", flush=True)
     return 0
 
 

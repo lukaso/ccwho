@@ -1785,6 +1785,7 @@ class TestAJumpToARexPane(unittest.TestCase):
 
     def test_q_hides_the_quick_terminal_it_is_the_one_pane_of(self):
         calls = self.rex()
+        testkit.patch(self, engine.terms, "_all_windows", lambda on_screen_only=False: None)
         self.assertIs(terms.REX.hide_quick("block:q", 5.0), True)
         self.assertEqual(self.moved(calls), [("client.perform", self.TOGGLED)])
 
@@ -1801,6 +1802,32 @@ class TestAJumpToARexPane(unittest.TestCase):
         calls = self.rex(quick="notes")
         self.assertIs(terms.REX.hide_quick("block:q", 5.0), False)
         self.assertEqual(self.moved(calls), [])
+
+    def test_one_that_is_hidden_already_is_not_shown_again(self):
+        # you pressed the hotkey at once after q: Rex has one action for both,
+        # and on a hidden one it shows it (review)
+        app, small, panel, other = (510, 0, 1446.0, 851.0), (510, 3, 84.0, 77.0), (510, 3, 1600.0, 885.0), (77, 3, 900.0, 900.0)
+        for name, every, on_screen, toggled in (
+                ("hidden", [app, small, panel, other], [app, small, other], False),
+                ("shown", [app, small, panel, other], [app, panel, other], True),
+                ("no such window", [app, small, other], [app, other], True),
+                ("macOS does not say", None, None, True)):
+            with self.subTest(name):
+                calls = self.rex()
+                testkit.patch(self, engine.terms, "_all_windows", lambda on_screen_only=False, every=every,
+                              on_screen=on_screen: on_screen if on_screen_only else every)
+                self.assertIs(terms.REX.hide_quick("block:q", 5.0), True)
+                self.assertEqual(self.moved(calls), [("client.perform", self.TOGGLED)] if toggled else [])
+
+    def test_whether_it_is_on_the_screen(self):
+        panel, app = (510, 3, 1600.0, 885.0), (510, 0, 1446.0, 851.0)
+        for on_screen, shown in (([panel, app], True), ([app], False), (None, False)):
+            self.rex()
+            testkit.patch(self, engine.terms, "_all_windows", lambda on_screen_only=False, on_screen=on_screen:
+                          on_screen if on_screen_only else [panel, app])
+            self.assertIs(terms.REX.quick_is_shown(5.0), shown)
+        self.rex(ps=(1, ""))
+        self.assertIs(terms.REX.quick_is_shown(5.0), False)
 
     def test_a_rex_that_does_not_hide_it_is_a_no(self):
         for bad in ((1, "", "code=refused Remote Control"), subprocess.TimeoutExpired("rex", 1)):

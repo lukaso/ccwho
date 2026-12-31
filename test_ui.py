@@ -913,11 +913,11 @@ class TestTheAdapterTalksToIterm(unittest.TestCase):
         self.assertNotIn("resume", said)
 
 
-class TestCtrlQIsTheWayToTheShell(unittest.IsolatedAsyncioTestCase):
+class TestCtrlQIsTheWayToTheShell(UiTest):
     """q hides Rex's quick terminal, so there ctrl+q is what ends the list."""
 
     async def ends(self, key, search=False, box=False):
-        app = ui.CcwhoUi(adapter=FakeAdapter())
+        app = self.app()
         async with app.run_test(size=(120, 30)) as pilot:
             await pilot.pause()
             if search:
@@ -935,13 +935,26 @@ class TestCtrlQIsTheWayToTheShell(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.ends("ctrl+q", box=True), "shell")
         self.assertIsNone(await self.ends("q"))
 
-    def test_the_runner_hears_it_only_when_it_asked(self):
+    def test_q_hides_the_pane_the_runner_named_and_says_so(self):
+        # here, not in the runner: a scan that is still out holds the end of
+        # this process for up to 11 s (measured 2026-12-31)
+        import contextlib
+        import io
         import os
-        # an older ccwho still open would take any code but 0 for an error
-        app = mock.Mock(run=lambda headless: "shell", return_code=0)
-        for env, code in (({"CCWHO_CTRL_Q": "1"}, 44), ({}, 0)):
-            with mock.patch.dict(os.environ, env):
-                self.assertEqual(ui.main(app), code)
+        import testkit
+        for result, pane, hides, ended, code, asked in (
+                (None, "block:q", True, 0, 44, ["block:q"]), (None, "block:q", False, 0, 0, ["block:q"]),
+                (None, "", True, 0, 0, []), ("shell", "block:q", True, 0, 0, []),
+                ("restart", "block:q", True, 0, 42, []), (None, "block:q", True, 1, 1, [])):
+            with self.subTest(result=result, pane=pane, hides=hides, ended=ended):
+                hid = []
+                testkit.patch(self, ui, "tell_crash", lambda ex, code: None)
+                testkit.patch(self, ui.engine.terms.REX, "hide_quick", lambda block, deadline: hid.append(block) or hides)
+                app = mock.Mock(run=lambda headless: result, return_code=ended)
+                with mock.patch.dict(os.environ, {"CCWHO_HIDE_PANE": pane}), contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual((ui.main(app), hid), (code, asked))
+                if code == 0 and asked:     # nothing of it stays before the prompt
+                    self.assertTrue(out.getvalue().endswith("\r\x1b[K"), out.getvalue())
 
 
 class TestRestart(UiTest):

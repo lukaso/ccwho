@@ -1783,9 +1783,15 @@ class TestAJumpToARexPane(unittest.TestCase):
 
     TOGGLED = {"client_id": "client:mac", "action": "client.quick_terminal.toggle"}
 
+    def quick(self, **kw):
+        """rex(), with the quick terminal on the screen until Rex is told to hide it."""
+        calls = self.rex(**kw)
+        testkit.patch(self, engine.terms, "_all_windows", lambda on_screen_only=False:
+                      [] if self.moved(calls) else [(510, 3, 1600.0, 885.0)])
+        return calls
+
     def test_q_hides_the_quick_terminal_it_is_the_one_pane_of(self):
-        calls = self.rex()
-        testkit.patch(self, engine.terms, "_all_windows", lambda on_screen_only=False: None)
+        calls = self.quick()
         self.assertIs(terms.REX.hide_quick("block:q", 5.0), True)
         self.assertEqual(self.moved(calls), [("client.perform", self.TOGGLED)])
 
@@ -1794,41 +1800,38 @@ class TestAJumpToARexPane(unittest.TestCase):
                                    ("block:gone", (), "no pane"),
                                    ("block:q", ("block:q2",), "a second pane is in use there")):
             with self.subTest(why):
-                calls = self.rex(others=others)
+                calls = self.quick(others=others)
                 self.assertIs(terms.REX.hide_quick(block, 5.0), False)
                 self.assertEqual(self.moved(calls), [])
 
     def test_a_session_of_one_pane_is_no_quick_terminal(self):
-        calls = self.rex(quick="notes")
+        calls = self.quick(quick="notes")
         self.assertIs(terms.REX.hide_quick("block:q", 5.0), False)
         self.assertEqual(self.moved(calls), [])
 
-    def test_one_that_is_hidden_already_is_not_shown_again(self):
-        # you pressed the hotkey at once after q: Rex has one action for both,
-        # and on a hidden one it shows it (review)
+    def test_it_is_hidden_only_when_macos_shows_it_and_only_once(self):
+        # (on the screen when you press q, after the look-ups, after the toggle)
         app, small, panel, other = (510, 0, 1446.0, 851.0), (510, 3, 84.0, 77.0), (510, 3, 1600.0, 885.0), (77, 3, 900.0, 900.0)
-        for name, every, on_screen, toggled in (
-                ("hidden", [app, small, panel, other], [app, small, other], False),
-                ("shown", [app, small, panel, other], [app, panel, other], True),
-                ("no such window", [app, small, other], [app, other], True),
-                ("macOS does not say", None, None, True)):
+        gone, shown = [app, small, other], [app, small, panel, other]
+        testkit.patch(self, engine.terms, "REX_HIDES", 0.1)
+        for name, looks, said, toggled in (
+                ("it goes", [shown, shown, gone], True, True),
+                # Rex may move it away over some frames, and a look at it then would
+                # say that you had shown it again (review)
+                ("it goes after a moment", [shown, shown, shown, gone], True, True),
+                # Rex has one action for both: on a hidden one it shows it (review)
+                ("you hid it since", [shown, gone], True, False),
+                # its session can be open in the app's own window (review)
+                ("it was not there", [gone], False, False),
+                # q must end in the shell then, or no q ends the list (review)
+                ("it stays", [shown], False, True),
+                ("macOS does not say", [None], True, True)):
             with self.subTest(name):
-                calls = self.rex()
-                testkit.patch(self, engine.terms, "_all_windows", lambda on_screen_only=False, every=every,
-                              on_screen=on_screen: on_screen if on_screen_only else every)
-                testkit.patch(self, engine.terms, "REX_HIDES", 0.1)
-                self.assertIs(terms.REX.hide_quick("block:q", 5.0), True)
+                calls, left = self.rex(), list(looks)
+                testkit.patch(self, engine.terms, "_all_windows", lambda on_screen_only=False, left=left:
+                              self.assertTrue(on_screen_only) or (left.pop(0) if len(left) > 1 else left[0]))
+                self.assertIs(terms.REX.hide_quick("block:q", 5.0), said)
                 self.assertEqual(self.moved(calls), [("client.perform", self.TOGGLED)] if toggled else [])
-
-    def test_it_is_hidden_once_it_is_off_the_screen(self):
-        # Rex may move it away over some frames, and a look at it then would say
-        # that you had shown it again (review)
-        panel, looks = (510, 3, 1600.0, 885.0), []
-        self.rex()
-        testkit.patch(self, engine.terms, "_all_windows", lambda on_screen_only=False: looks.append(
-            on_screen_only) or ([panel] if not on_screen_only or looks.count(True) < 4 else []))
-        self.assertIs(terms.REX.hide_quick("block:q", 5.0), True)
-        self.assertEqual(looks.count(True), 4)
 
     def slow_quick(self, each, toggle=None, goes=True):
         """hide_quick, with the time q gives it, where ps and each call of Rex's
@@ -1869,8 +1872,7 @@ class TestAJumpToARexPane(unittest.TestCase):
 
     def test_ctrl_q_before_the_toggle_leaves_it_where_it_is(self):
         for wanted, moved in ((False, []), (True, [("client.perform", self.TOGGLED)])):
-            calls = self.rex()
-            testkit.patch(self, engine.terms, "_all_windows", lambda on_screen_only=False: None)
+            calls = self.quick()
             self.assertIs(terms.REX.hide_quick("block:q", 5.0, lambda: wanted), wanted)
             self.assertEqual(self.moved(calls), moved)
 
@@ -1889,6 +1891,7 @@ class TestAJumpToARexPane(unittest.TestCase):
             for method in ("client.perform", "target.resolve"):
                 with self.subTest(method, bad=bad):
                     self.rex(fail={method: bad})
+                    testkit.patch(self, engine.terms, "_all_windows", lambda on_screen_only=False: None)
                     self.assertIs(terms.REX.hide_quick("block:q", 5.0), False)
 
     def test_it_is_watched_once_rex_is_the_front_app(self):

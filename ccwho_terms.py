@@ -1173,11 +1173,14 @@ class Rex(App):
                 if name.endswith(ending) and windows.shows_a_terminal(w)]
 
     def hide_quick(self, block, deadline, wanted=lambda: True):
-        """Hide the quick terminal, if this pane is the only one in it: True
-        once it is hidden. The one action Rex has for it shows it when it is
-        hidden, and you may have hidden it since: macOS is asked just before, and
-        `wanted()`. That action has its own time, and with no answer to it - Rex may
-        have done it - macOS says what came of it."""
+        """Hide the quick terminal, if this pane is the only one in it: True once it
+        is hidden. The one action Rex has for it shows it when it is hidden. So it
+        must be on the screen when you ask - its session can be open in the app's own
+        window - and still just before: you may have hidden it since, or `wanted()`
+        says no. The action has its own time, and what came of it macOS says, not
+        Rex. Where macOS says nothing at all, Rex's answer has to do."""
+        at_first = _all_windows(on_screen_only=True)
+
         def go(end):
             said = self._call(end, "target.resolve", {"kinds": ["session"], "queries": [block]})
             its = next((r["target"] for r in said.get("results") or [] if r.get("target")), {})
@@ -1189,8 +1192,8 @@ class Rex(App):
             table, _rows = self._processes(end)
             client = self._app_client(table, end)
             apps = self.pids_in(table)
-            known = self._quick_in(_all_windows(), apps)
-            if not wanted():
+            known = at_first is not None
+            if known and not self._quick_in(at_first, apps) or not wanted():
                 return False
             if known and not self._quick_in(_all_windows(on_screen_only=True), apps):
                 return True
@@ -1202,7 +1205,7 @@ class Rex(App):
             until = time.monotonic() + REX_HIDES        # it may take some frames
             while (shown := self._quick_in(_all_windows(on_screen_only=True), apps)) and time.monotonic() < until:
                 time.sleep(0.05)
-            return answered or known and not shown
+            return not shown if known else answered
         return bool(self._within(deadline, go)[0])
 
     def quick_is_shown(self, deadline):

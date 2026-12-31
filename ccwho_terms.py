@@ -814,7 +814,7 @@ REX_FINISH = 4.0
 # once its window is in front, Rex can give the focus back to the pane that had it
 # there: the pane asked for is watched this long, and asked for again
 REX_STAYS = 0.5
-REX_HIDES = 1.0                 # its quick terminal is off the screen by then
+REX_HIDES = 3.0                 # its quick terminal is off the screen by then, on a busy Mac too
 HIDE_QUICK = 5.0                # to find out that a pane is the quick terminal's: four steps
 REX_ASK_AGAIN = 0.2             # between two asks: its window takes a moment to settle
 # of that, what a second look for the window leaves: to bring the app, and look
@@ -1198,7 +1198,7 @@ class Rex(App):
             if known and not self._quick_in(_all_windows(on_screen_only=True), apps):
                 return True
             answered = False
-            with contextlib.suppress(subprocess.TimeoutExpired):
+            with contextlib.suppress(_RexSaid, subprocess.TimeoutExpired):
                 self._call(time.monotonic() + REX_AFTER_A_LOOK, "client.perform",
                            {"client_id": client, "action": "client.quick_terminal.toggle"})
                 answered = True

@@ -3811,6 +3811,8 @@ def _only_account(recs, entry=None):
     if not tokens and isinstance(entry, dict) and isinstance(entry.get("configDir"), str):
         dirs.add(_normal({"config_dir": entry["configDir"]})["config_dir"])
     login = bool(dirs) or any(i.startswith("login:") for i in ids)
+    if tokens and not login:        # one that is there, and was not used yet
+        login = str(_account_id({"token_fp": "", "config_dir": ""})).startswith("login:")
     if len(dirs) > 1 or (tokens and login):
         return ""
     return "login" if not tokens else "token" if len(tokens) == 1 else ""

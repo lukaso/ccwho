@@ -690,7 +690,8 @@ class World(unittest.TestCase):
         self.d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.d, True)
         self.hist = os.path.join(self.d, "history")
-        env = mock.patch.dict(os.environ, {"CCWHO_DIR": self.d, "CCWHO_HISTORY": self.hist})
+        # HOME too: a default login is read there
+        env = mock.patch.dict(os.environ, {"CCWHO_DIR": self.d, "CCWHO_HISTORY": self.hist, "HOME": self.d})
         env.start()
         self.addCleanup(env.stop)
         for k in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_THREAD_ID"):
@@ -1233,6 +1234,12 @@ class TestOneToken(World):
         self.note((A, 100, 0, self.auth, "claude"))
         self.assertEqual(engine.restore_command(self.E), f"cd /p && claude --resume {A}")
 
+    def test_with_a_default_login_that_was_not_used_yet(self):
+        self.put(".claude.json", {"oauthAccount": {"accountUuid": "0000-1", "emailAddress": "a@example.com"}})
+        self.note((A, 100, 0, self.auth, "claude"))
+        self.assertEqual(engine._start_records()[A]["word"], "")
+        self.assertIsNone(engine.restore_command(self.E))
+
     def test_with_a_claude_that_does_not_have_it(self):
         # the shell kept it from a launcher that exports, or tmux got it by hand
         self.note((A, 100, 0, self.auth, "claude"), (B, 101, 0, HOME, "claude"))
@@ -1499,7 +1506,7 @@ class TestSetupAndDoctor(Commands):
         self.learned()
         got, = self.check()
         self.assertTrue(got["ok"])
-        self.assertIn(self.hist, got["detail"])
+        self.assertIn("~/history", got["detail"])
 
     def test_no_times(self):
         with open(self.hist, "w") as fh:

@@ -846,7 +846,9 @@ word does, and never prints or keeps what it sets.
 
 With one login and no token, nothing is held or marked. ccwho tells accounts apart by
 token and by config dir, not by API key. A token you made new counts as another account:
-`ccwho keep`, or a start with your word, settles it.
+`ccwho keep` removes the mark. If plain `claude` is what reaches it, restores hold those
+sessions for 90 days, and `restore --open --plain` opens them. ccwho remembers that you
+have two accounts in `~/.ccwho/several-accounts`; if you have only one now, remove that file.
 
 **Back where it was.** A save records the iTerm2 pane each session is in, and that
 tab's title. When iTerm2 restores its windows after a restart, it gives each pane

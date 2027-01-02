@@ -71,6 +71,9 @@ MANIFEST_SESSION_KEYS = {
                           # sdk-*); `restore --open` leaves what Claude Desktop
                           # or a program ran; older manifests lack it and every
                           # entry reopens as before
+    "rexPane",            # added 2027-01-02: the Rex pane it was in, which Rex
+                          # brings back with the same id; older manifests lack
+                          # it and open new tabs. `pane` stays iTerm2's
     "start",              # added 2027-01-01: a copy of its account and start word
                           # (ccwho_starts), for when starts.json is gone; null: none
 }

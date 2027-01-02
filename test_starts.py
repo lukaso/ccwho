@@ -1450,6 +1450,43 @@ class TestARestoreUsesTheWords(Commands):
         self.assertNotIn("--plain", self.run_("restore")[1])
 
 
+class TestDoctorAsksWhatRexStarts(Commands):
+    """Rex starts each session again with plain `claude`: wrong for a session of
+    another word. Doctor says so, and the one line that stops it."""
+
+    LINE = 'rex.set("resume.trust.claude", false)'
+
+    def rows(self, resumes, accounts=2, words=1):
+        facts = {"accounts": accounts, "words": words, "state": "ok", "path": "~/.h", "rex_resumes": resumes}
+        return [c for c in self.runner.setup.doctor_checks({"starts": facts}) if c["name"] == "Rex resume"]
+
+    def test_the_row(self):
+        on, = self.rows(True)
+        self.assertFalse(on["ok"])
+        self.assertIn(self.LINE, on["fix"])
+        self.assertIn("rex config reload", on["fix"])
+        off, = self.rows(False)
+        self.assertTrue(off["ok"])
+        self.assertEqual(self.rows(None), [])                   # no session in Rex, or not told
+        self.assertEqual(self.rows(True, accounts=1), [])       # one account: plain claude is right
+
+    def test_only_doctor_asks_rex(self):
+        asked = []
+        rex = engine.terms.REX
+        self.enterContext(mock.patch.object(engine.starts, "accounts", return_value=[1, 2]))
+        for resumes in (True, None):
+            with mock.patch.object(rex, "resumes_claude", lambda *a: asked.append(1) or resumes), \
+                    mock.patch.object(engine.terms, "REX_CLI", __file__):
+                self.assertIs(self.runner.starts_facts(ask_rex=True)["rex_resumes"], resumes)
+                n = len(asked)
+                self.assertIsNone(self.runner.starts_facts()["rex_resumes"])        # the list's banner
+                self.assertEqual(len(asked), n)
+                with mock.patch.object(engine.starts, "accounts", return_value=[1]), \
+                        mock.patch.object(self.runner, "read_names", return_value={}):
+                    self.assertIsNone(self.runner.starts_facts(ask_rex=True)["rex_resumes"])
+                self.assertEqual(len(asked), n)                 # one account: no use for the answer
+
+
 class TestTheKeepCommand(Commands):
     def setUp(self):
         super().setUp()

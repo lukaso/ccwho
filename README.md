@@ -124,14 +124,32 @@ Apple Event, so macOS shows no Automation prompt.
 
 A new window - to attach a background session, or to reopen one - is a new tab in the
 session Rex shows. ccwho opens it in Rex when the session was last saved there, or when
-nothing says where it was and you run ccwho in Rex. `restore --open` puts all of Rex's
-sessions in one Rex session, a tab each, and not in the tabs they had.
+nothing says where it was and you run ccwho in Rex.
 
-**After a restart, Rex resumes the Claude Code sessions its panes ran, by itself.** Until
-each one runs, nothing shows that it will, and a session resumed twice has two processes
-on it. So ccwho reopens no session for 60 seconds after Rex's server starts, and leaves
-one it last saved in Rex alone while Rex does not run. It says what to do, and how long
-to wait. After that, `ccwho restore --open` opens the ones Rex did not bring back.
+**After a restart, each session goes back into its own pane.** Rex brings back your tabs
+and panes, each with the id it had, and a save records the pane of each session. So
+`ccwho restore --open` (`o` in the list) types each session's own start line into the pane
+it was in, in the same tab and split. Only into a pane with a shell at its prompt, and
+only when one saved session names it. Any other session gets a new tab. ccwho never types
+a line a second time: when Rex does not answer, the line may have been typed, and it says so.
+
+**Turn Rex's own resume off if you use more than one account.** Rex resumes Claude Code by
+itself, with plain `claude`: a session of another account then runs on the wrong one
+("On the account it was on", below). Add this to `~/.config/rex/init.lua`, and run `rex config reload`:
+
+```lua
+rex.set("resume.trust.claude", false)
+```
+
+Each pane then comes back as a shell in its folder, and `ccwho restore --open` starts the
+sessions, each with its own command. While a session runs in Rex, `ccwho doctor` says
+which of the two you have. ccwho never writes that file. With Rex's resume on, `restore --open` opens what Rex did not
+bring back.
+
+Until Rex resumes a session, nothing shows that it will, and a session resumed twice has
+two processes on it. So ccwho reopens no session for 60 seconds after Rex's server starts,
+and leaves one it last saved in Rex alone while Rex does not run. It says what to do, and
+how long to wait. It waits with Rex's resume off too: it cannot see that from outside.
 
 **Rex brings back your tabs and panes, but opens one window.** So the list notes each
 Rex window as you work: which tab it shows, and where it is. After a restart it says how
@@ -788,7 +806,7 @@ red machine.
 ```sh
 ccwho save                 # capture the live fleet
 ccwho restore              # ...what was open, about what, how to reopen it
-ccwho restore --open       # ...actually reopen them, in their old panes where iTerm2 restored them
+ccwho restore --open       # ...actually reopen them, in their old panes where iTerm2 or Rex restored them
 ccwho restore --open --plain  # ...and what is held too, with plain `claude`
 ccwho restore --check      # would it restore? run this BEFORE you reboot
 ccwho restore --list       # every saved manifest and what it holds

@@ -931,6 +931,93 @@ def ps_says(argv, code, table):
         r"\bttys0*(\d+)\b", r"16/\1", table.format(me=os.getuid())), "")
 
 
+class TestRexPanesByTerminal(unittest.TestCase):
+    """A save names the Rex pane of each session, and a restore types into it.
+    Rex keeps a pane's id over a restart of its server (measured 2027-01-02: panes
+    made on 26 December, a server started on the 31st). Which terminal a pane has,
+    its first process says: Rex's own word, joined with ps."""
+
+    def rex(self, front=None, fail=None, records=None):
+        self.calls, fail = [], fail or {}
+        self.front = {"block:a": 601, "block:b": 503, "block:q": 504} if front is None else front
+        first = {"block:a": 501, "block:b": 502, "block:q": 504}
+        blocks = {"session:s1": ["block:a", "block:b", "block:web"], "session:q": ["block:q"]}
+
+        def run(argv, **kw):
+            self.assertGreater(kw["timeout"], 0)
+            if argv[0] == "ps":
+                return ps_says(argv, 0, TestAJumpToARexPane.PS)
+            at = argv.index("call")
+            method, args = argv[at + 1], json.loads(argv[at + 2])
+            self.calls.append((method, args))
+            bad = fail.get(method) or fail.get((args.get("method"), args.get("block_id")))
+            if isinstance(bad, BaseException):
+                raise bad
+            if bad:
+                return subprocess.CompletedProcess(argv, *bad)
+            block = args.get("block_id")
+            says = {"session.list": lambda: {"sessions": [{"session_id": s} for s in blocks]},
+                    "session.list_blocks": lambda: {"blocks": [
+                        {"block_id": b, "window_id": "window:" + b, "creator_name":
+                         "com.example.web" if "web" in b else "com.superlogical.terminal"}
+                        for b in blocks[args["session_id"]]]},
+                    "block.method": lambda: (
+                        {"records": (records or {}).get(block, [])} if args["method"] == "program_resume_records"
+                        else {"child": {"pid": first[block]}, "foreground": {"pid": self.front[block]}})}[method]()
+            return subprocess.CompletedProcess(argv, 0, json.dumps(says), "")
+        testkit.patch(self, subprocess, "run", run)
+        testkit.patch(self, engine.terms, "REX_CLI", "/fake/rex")
+        testkit.patch(self, engine.terms, "tty_names", lambda: {f"16/{n}": f"ttys{n:03d}" for n in range(100)})
+
+    A = {"pane": "block:a", "tab": ("session:s1", "block:a"), "front": 601}
+    B = {"pane": "block:b", "tab": ("session:s1", "block:b"), "front": 503}
+    Q = {"pane": "block:q", "tab": ("session:q", "block:q"), "front": 504}
+
+    def test_each_terminal_has_its_pane(self):
+        self.rex()
+        self.assertEqual(terms.REX.panes_by_tty(), {"ttys057": self.A, "ttys058": self.B, "ttys059": self.Q})
+
+    def test_one_that_does_not_answer_hides_only_itself(self):
+        for bad in ((1, "", "x"), (3, "", "gone"), subprocess.TimeoutExpired("rex", 1)):
+            self.rex(fail={("process", "block:a"): bad})
+            self.assertEqual(terms.REX.panes_by_tty(), {"ttys058": self.B, "ttys059": self.Q})
+
+    def test_not_told_is_not_none_there(self):
+        for bad in ((4, "", ""), (1, "", ""), subprocess.TimeoutExpired("rex", 1)):
+            self.rex(fail={"session.list": bad})
+            self.assertIsNone(terms.REX.panes_by_tty())
+
+    def test_still_at_the_same_shell(self):
+        self.rex()
+        self.assertEqual(terms.REX.still_at(self.B, 5.0), "")
+        self.front["block:b"] = 777                             # a program since
+        self.assertIn("in use", terms.REX.still_at(self.B, 5.0))
+        for bad in ((3, "", "gone"), (1, "", ""), subprocess.TimeoutExpired("rex", 1)):
+            self.rex(fail={("process", "block:b"): bad})
+            self.assertTrue(terms.REX.still_at(self.B, 5.0), bad)
+
+    def test_a_line_half_typed_is_cleared_first(self):
+        self.rex()
+        self.assertEqual(terms.REX.type_over(self.B, "cd /p && claude", 5.0), "")
+        self.assertEqual(self.calls, [("block.method", {
+            "session_id": "session:s1", "block_id": "block:b", "method": "write",
+            "args": {"data": "\x05\x15cd /p && claude\n"}})])
+
+    def test_whether_it_resumes_claude_itself(self):
+        on = {"program": "claude", "trusted": True, "rule": "claude", "chosen": True}
+        off = {"program": "claude", "untrusted_reason": "no_rule"}
+        flag = {"program": "claude", "untrusted_reason": "flag_not_listed"}
+        other = {"program": "pi", "trusted": True, "rule": "pi"}
+        for records, says in (({"block:b": [on]}, True), ({"block:b": [off]}, False), ({}, None),
+                              ({"block:b": [other]}, None), ({"block:a": [off], "block:b": [on]}, True),
+                              ({"block:b": [flag]}, True), ({"block:b": [other, off]}, False)):
+            with self.subTest(records):
+                self.rex(records=records)
+                self.assertIs(terms.REX.resumes_claude(), says)
+        self.rex(fail={"session.list": (4, "", "")})
+        self.assertIsNone(terms.REX.resumes_claude())
+
+
 class TestARexWindowIsRaised(unittest.TestCase):
     """Rex raises no window for another program: a tab in another window stayed
     behind, or took the place of the one you were looking at. Through

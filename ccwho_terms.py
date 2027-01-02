@@ -1309,6 +1309,58 @@ class Rex(App):
         or what went wrong - and then it may have been typed all the same."""
         return self._within(deadline, lambda end: self._type(tab, line, end))[1]
 
+    def _of_each(self, method, tabs, end):
+        """What each of these (session, block) says to `method`, None for one that
+        does not answer: that hides only itself."""
+        def ask(tab):
+            with contextlib.suppress(_RexSaid, subprocess.TimeoutExpired):
+                return self._call(min(end, time.monotonic() + REX_PANE_WAIT), "block.method",
+                                  {"session_id": tab[0], "block_id": tab[1], "method": method})
+        with concurrent.futures.ThreadPoolExecutor(8) as pool:
+            return list(pool.map(ask, tabs))
+
+    def panes_by_tty(self, deadline=5.0):
+        """tty -> {"pane": its id, "tab": (session, block), "front": the pid in
+        front}, or None when Rex could not say. The id is the same after a restart
+        of its server (measured 2027-01-02), so a save names the pane by it."""
+        def look(end):
+            table = self._processes(end)[0]
+            tabs = [(sid, block) for block, sid in self._terminals(end).items()]
+            out = {}
+            for tab, said in zip(tabs, self._of_each("process", tabs, end)):
+                tty = table.get(((said or {}).get("child") or {}).get("pid"), ("",))[0]
+                if tty:
+                    out[short_tty_full(tty)] = {"pane": tab[1], "tab": tab,
+                                                "front": (said.get("foreground") or {}).get("pid")}
+            return out
+        return self._within(deadline, look)[0]
+
+    def still_at(self, pane, deadline):
+        """Just before a line is typed into a pane that ps found at a bare shell:
+        "" while what is in front there is still that shell, else why not."""
+        def look(end):
+            said = self._call(end, "block.method", {
+                "session_id": pane["tab"][0], "block_id": pane["tab"][1], "method": "process"})
+            return "" if (said.get("foreground") or {}).get("pid") == pane["front"] else "its pane is in use now"
+        said, trouble = self._within(deadline, look)
+        return trouble or said
+
+    def type_over(self, pane, line, deadline):
+        """type_line, into a shell somebody may have half a line in: ^E ^U clear
+        that first, as in iTerm2 (ITerm2.open_script)."""
+        return self.type_line(pane["tab"], "\x05\x15" + line, deadline)
+
+    def resumes_claude(self, deadline=5.0):
+        """Will Rex start Claude Code again itself, after a restart? What its server
+        says of the sessions that run in it: True, False, or None - none there, or
+        not told."""
+        def look(end):
+            tabs = [(sid, block) for block, sid in self._terminals(end).items()]
+            said = [rec for each in self._of_each("program_resume_records", tabs, end)
+                    for rec in (each or {}).get("records") or [] if rec.get("program") == "claude"]
+            return any(rec.get("untrusted_reason") != "no_rule" for rec in said) if said else None
+        return self._within(deadline, look)[0]
+
     def _front(self, end):
         opened = self._run(["open", "-b", self.bundle_id], end)
         return (f"macOS did not bring Rex to the front (open exit {opened.returncode})"

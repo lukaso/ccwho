@@ -185,7 +185,16 @@ def starts_checks(f):
     else:
         said, ok = (f"none learned from {path} yet - zsh must write a line as you type it:"
                     " setopt INC_APPEND_HISTORY (INC_APPEND_HISTORY_TIME writes it too late)"), True
-    return [_check("start words", ok, said, "add to ~/.zshrc: setopt EXTENDED_HISTORY INC_APPEND_HISTORY")]
+    out = [_check("start words", ok, said, "add to ~/.zshrc: setopt EXTENDED_HISTORY INC_APPEND_HISTORY")]
+    rex = f.get("rex_resumes")
+    if rex is not None:
+        out.append(_check(
+            "Rex resume", not rex,
+            "after a restart Rex starts each session with plain claude, on that account" if rex else
+            "off: after a restart ccwho starts each session in its pane - ccwho restore --open",
+            'add to ~/.config/rex/init.lua: rex.set("resume.trust.claude", false) - then: rex config reload.'
+            " After a restart, ccwho restore --open starts each with its own command"))
+    return out
 
 
 def usage_checks(roots, newest_age=None):

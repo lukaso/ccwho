@@ -147,10 +147,15 @@ def launch(app, script, deadline, sids):
         _let_go_send(send)
 
 
-def launch_in_tabs(app, items, deadline):
+def launch_in_tabs(app, items, deadline, fill=None):
     """Reopen sessions in an app told by its own tool (App.by_tool): `items` is
     [(session id, resume line)], a new tab each. ([the ids opened], [what went
     wrong]).
+
+    `fill`: session id -> the pane (terms.Rex.panes_by_tty) it is resumed in
+    instead. One whose pane is no longer at its shell is taken out of `fill`, and
+    gets a tab: nothing was typed there. One whose line may have been typed never
+    gets a second place.
 
     The claims are the caller's (claim_launch). Making a tab runs nothing. From
     the moment its line is sent it may run, whatever is heard back, so each
@@ -165,26 +170,43 @@ def launch_in_tabs(app, items, deadline):
         drop_claims(sids)
         return opened, [_not_recorded(sids)]
     end = time.monotonic() + deadline
-    try:
-        tabs, trouble = app.tabs(len(items), deadline)
-        for at, ((sid, line), tab) in enumerate(zip(items, tabs)):
-            if time.monotonic() >= end:
-                wrong.append(f"no time was left to open {len(tabs) - at} of them - nothing was sent there")
+    fill = {} if fill is None else fill
+
+    def left():
+        return max(0.0, end - time.monotonic())
+
+    def send(places, type_it, why_not=None):
+        """Each ((session id, line), place): typed there once, its claim marked
+        before - if `why_not` has nothing against that place."""
+        for at, ((sid, line), place) in enumerate(places):
+            if not left():
+                wrong.append(f"no time was left to open {len(places) - at} of them - nothing was sent there")
                 break
+            if why_not and why_not(place, left()):
+                del fill[sid]
+                continue
             if not claim_launched([sid], app=app.key):
                 wrong.append("a session in it is running now, or another ccwho is opening it"
                              " - not sending it" if _theirs(sid) else _not_recorded([sid]))
                 continue
             marked.append(sid)
             _LOCAL.send_began = True            # as launch's: a Ctrl-C says it may run
-            why = app.type_line(tab, line, max(0.0, end - time.monotonic()))
+            why = type_it(place, line, left())
             if why:
                 wrong.append(f"{why} - {MAY_STILL_RUN}; try again in {int(LAUNCH_CLAIM_SECONDS)} s"
                              " if it does not appear")
             else:
                 opened.append(sid)
-        if trouble:
-            wrong.append(trouble)
+    try:
+        in_panes = [(item, fill[item[0]]) for item in items if item[0] in fill]
+        if in_panes:
+            send(in_panes, app.type_over, app.still_at)
+        rest = [item for item in items if item[0] not in fill]
+        if rest:
+            tabs, trouble = app.tabs(len(rest), left())
+            send(list(zip(rest, tabs)), app.type_line)
+            if trouble:
+                wrong.append(trouble)
     finally:
         drop_claims([sid for sid in sids if sid not in marked])
     return opened, wrong
@@ -1411,7 +1433,7 @@ def doctor(argv):
     another tool's config without asking is how that happened in the first place.
     """
     facts = setup.gather(ccwho_dir=ccwho_dir())
-    facts.update(usage_facts(), starts=starts_facts())
+    facts.update(usage_facts(), starts=starts_facts(ask_rex=True))
     checks = setup.doctor_checks(facts)
     if "--json" in argv:
         print(json.dumps({"ok": setup.doctor_verdict(checks) == 0,
@@ -1439,7 +1461,7 @@ DOCTOR_TTL = 300.0
 # integration it would be the line for good, over every fault after it.
 # `ccwho doctor` still names it.
 # Nor a history without times: the accounts are still checked without it.
-LIST_LEAVES_OUT = ("iTerm2 status hook", "start words")
+LIST_LEAVES_OUT = ("iTerm2 status hook", "start words", "Rex resume")
 
 
 def doctor_banner_cached(state, now=None):
@@ -4036,9 +4058,10 @@ def usage_facts(now=None, readings=None):
             "skill_roots": [{"root": d, "states": skill_states(d)} for d in dirs if d in yes]}
 
 
-def starts_facts():
+def starts_facts(ask_rex=False):
     """What doctor says about the start words: the accounts seen, the history
-    ccwho reads, and the words it has. Never raises."""
+    ccwho reads, and the words it has. Never raises. `ask_rex`: whether Rex
+    starts Claude Code again itself - doctor alone asks, not the list."""
     try:
         starts, d = engine.starts, engine.starts_dir()
         recs = starts.load(d).values()
@@ -4046,9 +4069,12 @@ def starts_facts():
         path = None if starts.is_off(d) else engine.history_path()
         state = ("off" if starts.is_off(d) else "none" if not path or not os.path.isfile(path) else
                  "ok" if engine._start_history() is not None else "no-times")
-        return {"accounts": max(len(seen), len(read_names())), "state": state,
+        accounts = max(len(seen), len(read_names()))
+        return {"accounts": accounts, "state": state,
                 "path": engine._tilde(path) if path else "",
-                "words": len({r["word"] for r in recs} - {"", "claude"})}
+                "words": len({r["word"] for r in recs} - {"", "claude"}),
+                "rex_resumes": engine.terms.REX.resumes_claude()
+                if ask_rex and accounts > 1 and os.path.isfile(engine.terms.REX_CLI) else None}
     except Exception:             # noqa: BLE001 - a doctor that dies is no use
         return None
 
@@ -4413,10 +4439,12 @@ def save(argv):
     # this boot (a reboot gives its pids and ttys out again; a save from before
     # the boot was recorded may hold a pane copied by session id alone), and
     # only for the same process (manifest_from_rows)
-    last = newest_manifest() if panes is None else {}
-    known = ({e_.get("sessionId"): e_ for e_ in engine.manifest_entries(last)
-              if isinstance(e_.get("sessionId"), str)}
-             if panes is None and boot and last.get("boot") == boot else None)
+    in_rex = any(r.get("terminal") == engine.terms.REX.key for r in rows)
+    last = newest_manifest() if panes is None or in_rex else {}
+    before = ({e_.get("sessionId"): e_ for e_ in engine.manifest_entries(last)
+               if isinstance(e_.get("sessionId"), str)}
+              if boot and last.get("boot") == boot else None)
+    known = before if panes is None else None
     # ...and before that, the pane each iTerm2 session's own process names: no
     # Apple Event, so it holds while the gate is shut - on 2026-10-03 it was
     # shut for two days, and 9 of 12 sessions were saved with no pane. Only a
@@ -4430,7 +4458,8 @@ def save(argv):
                   if own_tty.get(str(r["pid"])) == engine.terms.short_tty_full(r.get("tty") or "")}
                  if panes is None else None)
     man = engine.manifest_from_rows(rows, why_not=save_problem, panes=panes, known=known,
-                                    boot=boot, env_panes=env_panes)
+                                    boot=boot, env_panes=env_panes, rex_known=before,
+                                    rex_panes=engine.terms.REX.panes_by_tty() if in_rex else None)
     if man["count"] == 0:
         # Writing this would only push a manifest that HAS something out of the
         # keep-20 window. Nothing to restore is not something to record.
@@ -4479,6 +4508,10 @@ def save(argv):
                   if e_.get("pane") and e_["pane"] == (env_panes or {}).get(str(e_.get("pid", ""))))
         print(f"iTerm2 not asked - found the pane of {found} of {len(in_iterm)} session(s):"
               f" {own} from their process, {found - own} from the last save")
+    rex_rows = [e_ for e_ in man["sessions"] if e_.get("terminal") == engine.terms.REX.key]
+    found = sum(1 for e_ in rex_rows if e_.get("rexPane"))
+    if found < len(rex_rows):
+        print(f"Rex: found the pane of {found} of {len(rex_rows)} session(s)")
     print(f"saved {man['count']} session(s){note} -> {out}")
     print("after the reboot:  ccwho restore        (add --open to reopen them)")
     return 0
@@ -4634,7 +4667,7 @@ def _where_they_went(text):
     the panes iTerm2 restored must not read like one that filled them, and the
     list's header is one line: short, the panes first (2026-09-30)."""
     filled = sum(int(n) for n in re.findall(
-        r"^filled (\d+) pane\(s\) iTerm2 restored\.$", text, re.M))
+        r"^filled (\d+) pane\(s\) (?:iTerm2|Rex) restored\.$", text, re.M))
     opened = sum(int(n) for n in re.findall(
         r"^opened (\d+) window\(s\)\. each is at its project, resuming its own session\.$",
         text, re.M))
@@ -4861,6 +4894,12 @@ def restore(argv):
             # asked only of a manifest that names panes: nothing else to count
             live = {p["pane"] for p in engine.terms.ITERM2.panes(direct=True).values()}
             print(f"iTerm2 has {len(saved & live)} of {len(saved)} saved panes open now.")
+        saved = {e_["rexPane"] for e_ in ready if isinstance(e_.get("rexPane"), str) and e_["rexPane"]}
+        if saved:
+            there = engine.terms.REX.panes_by_tty()
+            print("Rex did not say which of its panes are open now." if there is None else
+                  f"Rex has {len(saved & {p['pane'] for p in there.values()})} of {len(saved)}"
+                  " saved panes open now.")
         if ok:
             print(f"restorable: {n} session(s) in {path}")
             print("every cwd exists, every transcript is on disk, every resume line builds.")
@@ -4999,6 +5038,11 @@ def restore(argv):
                 # (it gets a window anyway: the ask may start it, as it did)
                 fill = engine.match_panes(in_iterm, iterm.panes(direct=True, may_start=True),
                                           engine.idle_snapshot(), saved=entries)
+            in_rex, rex_fill = groups.get(terms.REX.key, []), {}
+            if any(e_.get("rexPane") for e_ in in_rex):
+                # asked before ps: a program started in between is seen by it
+                there = terms.REX.panes_by_tty()
+                rex_fill = engine.match_rex_panes(in_rex, there, engine.idle_snapshot() if there else (), entries)
             launches = []
             for app in terms.APPS:
                 group = groups.get(app.key, [])
@@ -5006,7 +5050,8 @@ def restore(argv):
                     items = [(e_.get("sessionId", ""), line) for e_ in group
                              for line in [engine.restore_command(e_)] if line]
                     if items:
-                        launches.append((app, group, items, len(items)))
+                        launches.append((app, group, items, sum(
+                            1 for sid, _l in items if app.key != terms.REX.key or sid not in rex_fill)))
                     continue
                 script = engine.open_script(app, group, fill=fill if app.key == iterm.key else None)
                 if script:
@@ -5036,10 +5081,12 @@ def restore(argv):
                 return 1
             if fill:
                 print(f"resuming {len(fill)} session(s) in the panes iTerm2 restored...")
+            if rex_fill:
+                print(f"resuming {len(rex_fill)} session(s) in the panes Rex restored...")
             # each app's launch on its own: one that failed keeps no other
             # app's sessions from opening. What failed is said last - the
             # list's `o` shows the last line (_restore_failed)
-            n, done, failed = 0, {}, []
+            n, done, failed, rex_filled = 0, {}, [], 0
             try:
                 for app, group, script, windows in launches:
                     if windows:
@@ -5047,8 +5094,10 @@ def restore(argv):
                     sids = [e_.get("sessionId", "") for e_ in group]
                     sent.update(sids)
                     if app.by_tool:
-                        opened, wrong = launch_in_tabs(app, script, restore_deadline(windows))
-                        n += len(opened)
+                        its = rex_fill if app.key == terms.REX.key else {}
+                        opened, wrong = launch_in_tabs(app, script, restore_deadline(len(script)), fill=its)
+                        rex_filled += sum(1 for sid in opened if sid in its)
+                        n += sum(1 for sid in opened if sid not in its)
                         failed += wrong
                         continue
                     filling = len(fill) if app.key == iterm.key else 0
@@ -5098,6 +5147,8 @@ def restore(argv):
                 went += sum(1 for e_ in missed if _record_key(e_) == iterm.key)
         if filled:
             print(f"filled {len(filled)} pane(s) iTerm2 restored.")
+        if rex_filled:
+            print(f"filled {rex_filled} pane(s) Rex restored.")
         if went:
             print(f"{went} iTerm2 session(s) had no restored pane to go back into"
                   " - each is in a new window.")
@@ -5112,7 +5163,7 @@ def restore(argv):
             print("started: " + ", ".join(f"{k} with {w}" for w, k in sorted(words.items()))
                   + (f". Held: {len(on_hold)}, start {'it' if len(on_hold) == 1 else 'them'} yourself"
                      if on_hold else ""))
-        _restore_failed(failed, opened=n + len(filled))
+        _restore_failed(failed, opened=n + len(filled) + rex_filled)
         return 1 if failed else 0
 
     color = sys.stdout.isatty() and "NO_COLOR" not in os.environ and "--no-color" not in argv

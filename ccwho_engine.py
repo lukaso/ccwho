@@ -3703,7 +3703,7 @@ def same_process(row, was):
 
 
 def manifest_from_rows(rows, now=None, why_not=None, panes=None, known=None, boot=None,
-                       env_panes=None):
+                       env_panes=None, rex_panes=None, rex_known=None):
     """Capture the live fleet. Pure: the caller supplies the rows and the clock.
 
     Order is the caller's (collect() sorts needs-you first), so the restore list
@@ -3724,6 +3724,10 @@ def manifest_from_rows(rows, now=None, why_not=None, panes=None, known=None, boo
     (same_process): a session id does not name a pane. The caller gives
     `known` only from a save of this boot.
     panes={} means iTerm2 answered with none: no pane is recorded.
+
+    rex_panes: tty -> {"pane"} from terms.REX.panes_by_tty(), for the sessions in
+    Rex: `rexPane`. One it does not have is taken from `rex_known`, the last save
+    of this boot, for the same process: Rex did not answer, or not for that one.
 
     boot: this boot's id, recorded so the next save can tell a save made before
     a reboot, whose pids and ttys are given out again.
@@ -3767,6 +3771,12 @@ def manifest_from_rows(rows, now=None, why_not=None, panes=None, known=None, boo
             # none). Only on a row ps places in iTerm2: a terminal started from
             # an iTerm2 shell inherits the variable
             kept[-1]["pane"] = own
+        pane = ""
+        if r.get("terminal", "") == terms.REX.key:
+            was = (rex_known or {}).get(r.get("sessionId")) or {}
+            pane = ((rex_panes or {}).get(tty) or {}).get("pane") or (
+                was.get("rexPane") if same_process(r, was) else "")
+        kept[-1]["rexPane"] = pane if isinstance(pane, str) else ""     # off disk: text, or none
     return {"version": MANIFEST_VERSION, "savedAt": now, "boot": boot, "count": len(kept),
             "skipped": sum(why_count.values()), "skippedWhy": why_count,
             "sessions": kept}
@@ -4258,6 +4268,21 @@ def match_panes(entries, panes, idle, saved=None):
             got[e_.get("sessionId", "")] = same[0]
             used.add(same[0])
     return got
+
+
+def match_rex_panes(entries, panes, idle, saved):
+    """sessionId -> the live Rex pane (terms.Rex.panes_by_tty) to resume it in: the
+    one its save names, when a bare shell is at its prompt there (`idle`) and no
+    other session of the save (`saved`) names it too."""
+    named = {}
+    for e_ in saved or []:
+        if isinstance(e_.get("rexPane"), str):
+            sid = e_.get("sessionId")           # a damaged entry's may be no key
+            named.setdefault(e_["rexPane"], set()).add(sid if isinstance(sid, str) else "")
+    live = {p["pane"]: p for tty, p in (panes or {}).items() if tty in (idle or ())}
+    return {e_["sessionId"]: live[e_["rexPane"]] for e_ in entries or []
+            if isinstance(e_.get("sessionId"), str) and isinstance(e_.get("rexPane"), str) and e_["rexPane"] in live
+            and len(named.get(e_["rexPane"], ())) == 1}
 
 
 def open_script(app, entries, fill=None):

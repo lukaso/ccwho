@@ -3186,6 +3186,87 @@ class TestARestoreOpensEachSessionInItsApp(unittest.TestCase):
 
 
 
+class TestASaveNamesTheRexPane(unittest.TestCase):
+    """Each session in Rex is saved with its pane, from one look at all of them.
+    Not told is not "in no pane": then the last save's holds, for the same process."""
+
+    S1, S2 = TestASaveThatCannotAskKeepsOnlyTheSameProcess.S1, TestASaveThatCannotAskKeepsOnlyTheSameProcess.S2
+    row = staticmethod(TestASaveThatCannotAskKeepsOnlyTheSameProcess.row)
+    last_save = TestASaveThatCannotAskKeepsOnlyTheSameProcess.last_save
+
+    def setUp(self):
+        TestASaveThatCannotAskKeepsOnlyTheSameProcess.setUp(self)
+        for r in self.rows:
+            r["terminal"] = "rex"
+        self.asked = []
+        self.panes = {"ttys032": {"pane": "block:a"}, "ttys033": {"pane": "block:b"}}
+        testkit.patch(self, runner.engine.terms.REX, "panes_by_tty",
+                      lambda *a, **k: self.asked.append(1) or self.panes)
+
+    def save(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(runner.save([]), 0, buf.getvalue())
+        self.said = buf.getvalue()
+        return [(e_["rexPane"], e_["pane"]) for e_ in runner.newest_manifest()["sessions"]]
+
+    def before(self, boot="THIS-BOOT"):
+        self.last_save(boot)
+        path = os.path.join(self.tmp, "restore", "2026-09-29T0900.json")
+        with open(path) as fh:
+            man = json.load(fh)
+        for e_, pane in zip(man["sessions"], ("block:a", "block:b")):
+            e_.update(rexPane=pane, pane="", terminal="rex")
+        with open(path, "w") as fh:
+            json.dump(man, fh)
+
+    def test_one_look_for_all(self):
+        self.assertEqual(self.save(), [("block:a", ""), ("block:b", "")])
+        self.assertEqual(len(self.asked), 1)
+        self.assertNotIn("Rex", self.said)
+
+    def test_not_in_rex_not_asked(self):                                # control
+        for r in self.rows:
+            r["terminal"] = "iterm2"
+        self.before()
+        self.assertEqual([rex for rex, _ in self.save()], ["", ""])
+        self.assertEqual(self.asked, [])
+
+    def test_a_terminal_of_another_app_with_the_same_name(self):
+        self.rows[1]["terminal"] = "iterm2"
+        self.assertEqual(self.save()[1][0], "")
+
+    def test_not_told_keeps_what_the_last_save_had(self):
+        for panes, kept in ((None, 2), ({}, 2), ({"ttys032": {"pane": "block:new"}}, 2)):
+            self.before()
+            self.panes = panes
+            got = [rex for rex, _ in self.save()]
+            self.assertEqual(got, ["block:new" if panes else "block:a", "block:b"])
+        self.assertNotIn("found the pane", self.said)
+
+    def test_only_for_the_same_process_and_boot(self):
+        self.panes = None
+        self.before()
+        self.rows[1]["pid"] = 202
+        self.assertEqual([rex for rex, _ in self.save()], ["block:a", ""])
+        self.assertIn("Rex: found the pane of 1 of 2 session(s)", self.said)
+        for name in os.listdir(os.path.join(self.tmp, "restore")):
+            os.unlink(os.path.join(self.tmp, "restore", name))
+        self.before(boot="ANOTHER")
+        self.assertEqual([rex for rex, _ in self.save()], ["", ""])
+
+    def test_what_is_no_text_is_not_carried(self):
+        self.before()
+        path = os.path.join(self.tmp, "restore", "2026-09-29T0900.json")
+        with open(path) as fh:
+            man = json.load(fh)
+        man["sessions"][0]["rexPane"] = ["block:a"]
+        with open(path, "w") as fh:
+            json.dump(man, fh)
+        self.panes = None
+        self.assertEqual([rex for rex, _ in self.save()], ["", "block:b"])
+
+
 class TestARestoreIntoRex(unittest.TestCase):
     """Rex is told by its own tool: a tab for each session, and its resume line
     typed there. A line may run from the moment it is sent, so its claim holds
@@ -3289,6 +3370,147 @@ class TestARestoreIntoRex(unittest.TestCase):
             self._restore_open()
         self.assertTrue(self.claim(self.A).get("launched"))
         self.assertEqual(self.claim(self.B), {})
+
+    def in_panes(self, idle=("ttys057", "ttys058"), a="block:a", b="block:b", still=None, **more):
+        """Rex brought the panes back, `idle` of them at a bare shell; A was saved
+        in pane `a`, B in `b`. `still`: what Rex says of a pane just before."""
+        self.write_manifest([
+            {"sessionId": self.A, "cwd": self.cwd("a"), "project": "a", "terminal": "rex", "rexPane": a},
+            {"sessionId": self.B, "cwd": self.cwd("b"), "project": "b", "terminal": "rex", "rexPane": b},
+            *more.get("others", ())])
+        self.there = {"ttys057": {"pane": "block:a", "tab": ("s1", "block:a"), "front": 1},
+                      "ttys058": {"pane": "block:b", "tab": ("s1", "block:b"), "front": 2}}
+        self.looks, self.over, self.made = [], [], []
+        testkit.patch(self, self.rex, "panes_by_tty", lambda *a, **k: self.looks.append(1) or self.there)
+        testkit.patch(self, runner.engine, "idle_snapshot", lambda *a: set(idle))
+        testkit.patch(self, self.rex, "still_at", lambda pane, deadline: (still or {}).get(pane["pane"], ""))
+
+        def type_over(pane, line, deadline):
+            sid = self.A if self.A in line else self.B
+            self.claims.append(self.claim(sid).get("launched"))
+            self.over.append((pane["tab"], sid, line))
+            return self.answers.get(sid, "")
+        testkit.patch(self, self.rex, "type_over", type_over)
+        testkit.patch(self, self.rex, "tabs", lambda n, deadline: self.made.append(n) or (
+            [("s", f"b{i}") for i in range(n)], ""))
+
+    def test_each_in_the_pane_it_was_in(self):
+        self.in_panes()
+        rc, out = self._restore_open()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([(tab, sid) for tab, sid, _ in self.over],
+                         [(("s1", "block:a"), self.A), (("s1", "block:b"), self.B)])
+        self.assertTrue(all(line.startswith("cd ") and f"claude --resume {sid}" in line
+                            for _, sid, line in self.over))
+        self.assertEqual((self.typed, self.made, self.claims, len(self.looks)), ([], [], [True, True], 1))
+        self.assertIn("resuming 2 session(s) in the panes Rex restored...", out)
+        self.assertIn("filled 2 pane(s) Rex restored.", out)
+        self.assertNotIn("opened", out)
+        self.assertNotIn("opening", out)
+        self.assertEqual(runner._where_they_went(out), "reopened 2: all in their panes")
+
+    def test_with_the_word_it_was_started_with(self):
+        self.in_panes()
+        testkit.patch(self, runner.engine, "restore_command",
+                      lambda e_, **k: f"cd /p && workclaude --resume {e_['sessionId']}")
+        self._restore_open()
+        self.assertEqual([line for *_, line in self.over],
+                         [f"cd /p && workclaude --resume {s}" for s in (self.A, self.B)])
+
+    def test_a_held_one_is_not_typed(self):
+        self.in_panes()
+        real = runner.engine.sort_saved
+        testkit.patch(self, runner.engine, "sort_saved", lambda e_, why:
+                      ("held", "its start command is not known") if e_["sessionId"] == self.A else real(e_, why))
+        rc, out = self._restore_open()
+        self.assertEqual([sid for _, sid, _ in self.over], [self.B], out)
+        self.assertEqual(self.typed, [])
+
+    def test_a_pane_in_use_or_gone_or_not_known_is_a_new_tab(self):
+        C = "c" * 8 + self.A[8:]
+        for how, kw in (("in use", dict(idle=("ttys058",))), ("gone", dict(a="block:gone")),
+                        ("none", dict(a="")), ("no text", dict(a=["block:a"])),
+                        ("named twice", dict(others=[{"sessionId": C, "cwd": "/nowhere", "project": "c",
+                                                      "terminal": "rex", "rexPane": "block:a"}])),
+                        ("just now", dict(still={"block:a": "its pane is in use now"}))):
+            with self.subTest(how):
+                self.typed, self.claims = [], []
+                runner.drop_claims([self.A, self.B])
+                self.in_panes(**kw)
+                _rc, out = self._restore_open()
+                self.assertEqual([sid for _, sid, _ in self.over], [self.B], out)
+                self.assertEqual((self.typed, self.made), ([(("s", "b0"), self.A)], [1]))
+                self.assertIn("filled 1 pane(s) Rex restored.", out)
+                self.assertIn("opened 1 window(s).", out)
+                self.assertEqual(runner._where_they_went(out), "reopened 2: 1 in their panes, 1 new window")
+
+    def test_the_same_session_twice_in_a_save_is_one(self):
+        again = {"sessionId": self.A, "cwd": self.cwd("a"), "project": "a", "terminal": "rex", "rexPane": "block:a"}
+        self.in_panes(others=[again])
+        self._restore_open()
+        self.assertEqual([sid for _, sid, _ in self.over], [self.A, self.B])
+
+    def test_a_damaged_entry_stops_no_other(self):
+        for pane, over in (("block:z", [self.A, self.B]), ("block:a", [self.B])):       # or names A's too
+            with self.subTest(pane):
+                self.typed = []
+                runner.drop_claims([self.A, self.B])
+                self.in_panes(others=[{"sessionId": ["x"], "cwd": "/p", "project": "bad", "terminal": "rex",
+                                       "rexPane": pane}])
+                _rc, out = self._restore_open()
+                self.assertEqual([sid for _, sid, _ in self.over], over, out)
+                self.assertEqual([sid for _, sid in self.typed], [] if len(over) == 2 else [self.A])
+                self.assertIn("cannot be reopened from this manifest: bad", out)
+
+    def test_rex_not_asked_or_no_pane_saved(self):
+        self.in_panes(a="", b="")
+        self._restore_open()
+        self.assertEqual((self.looks, self.made), ([], [2]))
+        runner.drop_claims([self.A, self.B])
+        self.in_panes()
+        self.there = None                                       # it could not say
+        rc, out = self._restore_open()
+        self.assertEqual((rc, self.over, self.made), (0, [], [2]), out)
+
+    def test_one_that_may_have_been_typed_gets_no_tab(self):
+        self.in_panes()
+        self.answers = {self.A: "Rex did not answer in 5s"}
+        rc, out = self._restore_open()
+        self.assertEqual((rc, self.made, self.typed), (1, [], []), out)
+        self.assertEqual(len(self.over), 2)
+        self.assertIn(f"Rex did not answer in 5s - {runner.MAY_STILL_RUN}", out)
+        self.assertIn("filled 1 pane(s) Rex restored.", out)
+        self.assertIn("reopened 1 session(s), but", out)
+        self.assertTrue(self.claim(self.A).get("launched"))
+
+    def test_no_tab_keeps_the_panes_that_were_filled(self):
+        self.in_panes(a="block:gone")
+        testkit.patch(self, self.rex, "tabs", lambda n, deadline: ([], "Rex is not open"))
+        rc, out = self._restore_open()
+        self.assertEqual((rc, [sid for _, sid, _ in self.over], self.claim(self.A)), (1, [self.B], {}))
+        self.assertIn("reopened 1 session(s), but Rex is not open", out)
+
+    def test_not_recorded_is_not_typed(self):
+        self.in_panes()
+        testkit.patch(self, runner, "claim_launched", lambda *a, **k: False)
+        rc, out = self._restore_open()
+        self.assertEqual((rc, self.over, self.typed, self.made), (1, [], [], []), out)
+
+    def test_no_time_left_is_not_typed(self):
+        self.in_panes()
+        testkit.patch(self, runner, "restore_deadline", lambda n: 0.0)
+        rc, out = self._restore_open()
+        self.assertEqual((rc, self.over), (1, []), out)
+        self.assertIn("no time was left", out)
+        self.assertEqual((self.claim(self.A), self.claim(self.B)), ({}, {}))
+
+    def test_a_check_counts_them_and_types_nothing(self):
+        self.in_panes(a="block:gone")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            runner.restore(["--check"])
+        self.assertIn("Rex has 1 of 2 saved panes open now.", out.getvalue())
+        self.assertEqual((self.over, self.typed, self.made), ([], [], []))
 
     WHY = "Rex started 12 s ago and may resume it itself - try again in 48 s"
 

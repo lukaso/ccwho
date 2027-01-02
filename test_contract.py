@@ -17,6 +17,7 @@ import os
 import unittest
 
 import ccwho_engine as ccwho
+import testkit  # noqa: F401 - no test reads your shell's history
 
 # Every key `ccwho --json` has ever emitted per row. Append only.
 ROW_KEYS = {
@@ -48,7 +49,12 @@ ROW_KEYS = {
                           # typed since (Compact at limit)
     "api_error",          # added 2026-11-24: the error it stopped on ("API Error:
                           # ..."), "" when none
+    "start_word", "account_was", "account_now",  # added 2027-01-01: the word of your own
+                          # that started it ("" unknown); the account it should run on
+                          # and the one it does, when those differ ("" when they do not)
 }
+# ccwho's own, on a row for the list and the save; no --json prints it
+ROW_PRIVATE = {"start"}   # added 2027-01-01: the record of both of the above
 
 # Every key a manifest session entry has ever carried. Append only.
 MANIFEST_SESSION_KEYS = {
@@ -65,6 +71,8 @@ MANIFEST_SESSION_KEYS = {
                           # sdk-*); `restore --open` leaves what Claude Desktop
                           # or a program ran; older manifests lack it and every
                           # entry reopens as before
+    "start",              # added 2027-01-01: a copy of its account and start word
+                          # (ccwho_starts), for when starts.json is gone; null: none
 }
 
 MANIFEST_TOP_KEYS = {
@@ -94,7 +102,7 @@ class TestJsonRowShape(unittest.TestCase):
                          "a consumer of --json reads these by name")
 
     def test_a_new_key_has_to_be_declared_here(self):
-        undeclared = set(self.row) - ROW_KEYS
+        undeclared = set(self.row) - ROW_KEYS - ROW_PRIVATE
         self.assertEqual(undeclared, set(),
                          "adding a field is fine - add it to ROW_KEYS in the same commit")
 

@@ -12,6 +12,7 @@ import os
 import unittest
 
 import ccwho_panel as panel
+import testkit  # noqa: F401 - no test reads your shell's history
 
 PANEL, SESSION, OTHER = 24246, 21541, 21542
 

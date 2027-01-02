@@ -704,7 +704,24 @@ def ccwho_bin():
 
 
 SETUP_FLAGS = {"--yes", "-y", "--no-hotkey", "--no-list", "--hotkey", "--proof",
-               "--usage", "--no-usage"}
+               "--usage", "--no-usage", "--history", "--no-history"}
+
+
+def history_setup(on):
+    """--history, --no-history: may ccwho read the shell's history? One switch
+    on disk, and nothing else of setup: the words it learned go at once."""
+    try:
+        done = engine.starts.turn(engine.starts_dir(), on)
+    except OSError as ex:
+        print(f"ccwho setup: could not save: {ex.strerror or type(ex).__name__}", file=sys.stderr)
+        return 1
+    if not done:
+        print("ccwho setup: could not save: another ccwho is writing - run it again", file=sys.stderr)
+        return 1
+    print("the shell history is read again, for the word that starts each session" if on else
+          "the shell history is not read any more, and the start words it gave are gone."
+          " Sessions on another account are still marked.")
+    return 0
 
 
 def setup_cmd(argv):
@@ -718,11 +735,17 @@ def setup_cmd(argv):
     if unknown:
         print(f"ccwho setup: unknown option(s): {' '.join(unknown)}", file=sys.stderr)
         print(f"usage: ccwho setup [--yes] [--hotkey {setup.DEFAULT_HOTKEY}]"
-              " [--no-hotkey] [--no-list] [--usage | --no-usage]", file=sys.stderr)
+              " [--no-hotkey] [--no-list] [--usage | --no-usage]"
+              " [--history | --no-history]", file=sys.stderr)
         return 2
     if "--usage" in argv and "--no-usage" in argv:
         print("ccwho setup: --usage and --no-usage cannot both be meant", file=sys.stderr)
         return 2
+    if "--history" in argv and "--no-history" in argv:
+        print("ccwho setup: --history and --no-history cannot both be meant", file=sys.stderr)
+        return 2
+    if "--history" in argv or "--no-history" in argv:
+        return history_setup("--history" in argv)
     # Run BY the hotkey window, not by a person: record the nonce setup is
     # waiting on, then become the list, so the first press is already useful.
     if "--proof" in argv:
@@ -1388,7 +1411,7 @@ def doctor(argv):
     another tool's config without asking is how that happened in the first place.
     """
     facts = setup.gather(ccwho_dir=ccwho_dir())
-    facts.update(usage_facts())
+    facts.update(usage_facts(), starts=starts_facts())
     checks = setup.doctor_checks(facts)
     if "--json" in argv:
         print(json.dumps({"ok": setup.doctor_verdict(checks) == 0,
@@ -1415,7 +1438,8 @@ DOCTOR_TTL = 300.0
 # ccwho does not depend on it (setup.cc_status_hook). Without iTerm2's
 # integration it would be the line for good, over every fault after it.
 # `ccwho doctor` still names it.
-LIST_LEAVES_OUT = ("iTerm2 status hook",)
+# Nor a history without times: the accounts are still checked without it.
+LIST_LEAVES_OUT = ("iTerm2 status hook", "start words")
 
 
 def doctor_banner_cached(state, now=None):
@@ -1435,7 +1459,7 @@ def doctor_banner_cached(state, now=None):
         # nor Secure Input: the list reads it on every scan (its own line), and
         # this copy would say it twice, and up to DOCTOR_TTL after it was let go
         facts["secure_input"] = None
-        facts.update(usage_facts(now))
+        facts.update(usage_facts(now), starts=starts_facts())
         line = setup.doctor_banner([c for c in setup.doctor_checks(facts)
                                     if c["name"] not in LIST_LEAVES_OUT])
         state["_doctor"] = (now, line)
@@ -2829,6 +2853,10 @@ def open_session(argv, from_index=False, live_only=False):
         print(f"ccwho open: not reopening {sid} - it is the session this runs in",
               file=sys.stderr)
         return 1
+    if action == "held":
+        entry = next((e_ for e_ in entries if e_.get("sessionId") == sid), {})
+        print(f"ccwho open: not reopening {sid} - {resume_problem(entry) or value}", file=sys.stderr)
+        return 1
     if action == "resume":
         entry = next((e_ for e_ in entries if e_.get("sessionId") == sid), {})
         why = resume_problem(entry)
@@ -4008,6 +4036,23 @@ def usage_facts(now=None, readings=None):
             "skill_roots": [{"root": d, "states": skill_states(d)} for d in dirs if d in yes]}
 
 
+def starts_facts():
+    """What doctor says about the start words: the accounts seen, the history
+    ccwho reads, and the words it has. Never raises."""
+    try:
+        starts, d = engine.starts, engine.starts_dir()
+        recs = starts.load(d).values()
+        seen = {json.dumps(r["auth"], sort_keys=True) for r in recs if r["auth"]}
+        path = None if starts.is_off(d) else engine.history_path()
+        state = ("off" if starts.is_off(d) else "none" if not path or not os.path.isfile(path) else
+                 "ok" if engine._start_history() is not None else "no-times")
+        return {"accounts": max(len(seen), len(read_names())), "state": state,
+                "path": engine._tilde(path) if path else "",
+                "words": len({r["word"] for r in recs} - {"", "claude"})}
+    except Exception:             # noqa: BLE001 - a doctor that dies is no use
+        return None
+
+
 def opt_out_path():
     return os.path.join(ccwho_dir(), "usage-opt-out")
 
@@ -4486,13 +4531,8 @@ def newest_manifest():
 
 
 def booted_at():
-    """When the Mac last started, or None. Never raises: it only adds a mark."""
-    try:
-        r = subprocess.run(["sysctl", "-n", "kern.boottime"],
-                           capture_output=True, text=True, timeout=5)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return engine.boot_time(r.stdout) if r.returncode == 0 else None
+    """When the Mac last started, or None (engine.booted_at)."""
+    return engine.booted_at()
 
 
 def save_points(live_ids=()):
@@ -4663,6 +4703,9 @@ def _reopen_saved(path, report=None):
                   r"(?:, \d+ already running or starting)?)\.$", text, re.M)
     if m:
         return m.group(1)
+    m = re.search(r"^(nothing reopened: \d+ held(?:, \d+ [a-zA-Z ]+)*)\.$", text, re.M)
+    if m:
+        return f"{m.group(1)} - ccwho restore says what starts each"
     said = (_where_they_went(text)
             or ("reopened that save" if path else "reopened the last save"))
     return said + _restore_counts(text)
@@ -4673,6 +4716,7 @@ def _restore_counts(text):
     out, still waiting, held, blocked, changed - in the words `o` shows."""
     left = sum(1 for l in text.splitlines() if l.startswith("ccwho restore: not reopening"))
     away = sum(1 for l in text.splitlines() if l.startswith("not reopened: "))
+    kept = sum(1 for l in text.splitlines() if l.startswith("held: "))
     waiting = sum(1 for l in text.splitlines() if l.startswith("ccwho restore: still waiting on"))
     held = sum(1 for l in text.splitlines() if l.startswith("ccwho restore: holding"))
     blocked = sum(1 for l in text.splitlines() if l.startswith("ccwho restore: blocked"))
@@ -4693,6 +4737,8 @@ def _restore_counts(text):
     return ((f", {away} not reopened - Claude Desktop or a program ran"
              f" {'it' if away == 1 else 'them'}" if away else "")
             + (f", {left} left out - they could not resume" if left else "")
+            + (f", {kept} held - ccwho restore says what starts {'it' if kept == 1 else 'each'}"
+               if kept else "")
             + (f", {waiting} still waiting on an earlier launch - restart {restart} if they"
                " do not appear" if waiting else "")
             + (f", {held} {CUT_OFF} {gone} quit - try again in {wait} s" if held else "")
@@ -4729,6 +4775,12 @@ def restore(argv):
     if "--from" in argv:                    # its path is no mode: --from=--open
         at = argv.index("--from")
         argv = argv[:at] + argv[at + 2:]
+    plain = "--plain" in argv
+    if plain and "--open" not in argv:
+        print("ccwho restore: --plain goes with --open", file=sys.stderr)
+        print(COMMAND_TAKES["restore"][3], file=sys.stderr)
+        return 2
+    argv = [a for a in argv if a != "--plain"]
     modes = [m for m in ("--open", "--check", "--list", "--windows") if m in argv]
     extra = [a for a in argv if a != "--list"]
     if len(modes) > 1 or ("--list" in argv and (path is not None or extra)):
@@ -4783,12 +4835,18 @@ def restore(argv):
         # engine.check_manifest): one it leaves where it ran is named as --open
         # names it, and not checked (the owner, 2026-10-06)
         ok, problems, away, ready = engine.check_manifest(man, resume_problem)
+        ran = [pair for pair in away if engine.no_window(pair[0])]
         for e_, why in away:
-            print(f"not reopened: {_named(e_)} - {why}. To open it in a window:"
-                  f" ccwho open {_one_line(e_.get('sessionId', ''))}")
+            if (e_, why) in ran:
+                print(f"not reopened: {_named(e_)} - {why}. To open it in a window:"
+                      f" ccwho open {_one_line(e_.get('sessionId', ''))}")
+            else:
+                print(f"held: {_named(e_)} - {_one_line(why)}")
         if away and ok and not ready:
             print(f"nothing to reopen in a window: {len(away)} ran in Claude Desktop"
-                  " or a program.")
+                  " or a program." if len(ran) == len(away) else
+                  f"nothing to reopen: {len(away) - len(ran)} held"
+                  + (f", {len(ran)} ran in Claude Desktop or a program" if ran else "") + ".")
             return 0
         n = len(engine.first_entries(engine.manifest_entries(man))) - len(away)
         # a pane id is iTerm2's: one on another app's record is nothing to
@@ -4816,7 +4874,9 @@ def restore(argv):
         # manifest" run while some of it is still up starts a second process on
         # each live transcript. Every entry goes through the same guard a single
         # click does, and an unreadable fleet opens nothing at all.
-        entries = engine.manifest_entries(man)
+        # --plain is the person's word, never the file's
+        entries = [dict({k: v for k, v in e_.items() if k != "_plain"}, **({"_plain": True} if plain else {}))
+                   for e_ in engine.manifest_entries(man)]
         status = {}
         live, _ = scan(cache={}, status=status, samples=0)
         source_ok = status.get("source_ok", False)
@@ -4827,7 +4887,7 @@ def restore(argv):
                   " and here it would be every one of them.", file=sys.stderr)
             return 4                        # could not tell
         openable, running, unusable, starting = [], [], [], []
-        gone, windowless = [], []
+        gone, windowless, on_hold = [], [], []
         # why_held's reasons -> the entries held for each (the rest: starting)
         held = {"old list": [], "newer": [], "unreadable": [], "unresolved": [], "sending": [],
                 "cut off": []}
@@ -4846,10 +4906,12 @@ def restore(argv):
                 action, _v = engine.resolve_open(sid, live, [e_], source_ok=True)
                 if action in ("jump", "attach", "program"):
                     running.append((e_, action))
-                elif action == "resume":
+                elif action in ("resume", "held"):
                     # as --check sorts it (engine.sort_saved)
                     kind, why = engine.sort_saved(e_, resume_problem)
-                    if kind == "left":
+                    if kind == "held":
+                        on_hold.append((e_, why))         # what starts it is not known
+                    elif kind == "left":
                         windowless.append((e_, why))      # no window to put back (choice A)
                     elif kind != "open":
                         gone.append((e_, why))    # checked BEFORE the claim: not opening it
@@ -4878,6 +4940,8 @@ def restore(argv):
             for e_, away in windowless:
                 print(f"not reopened: {_named(e_)} - {away}. To open it in a window:"
                       f" ccwho open {_one_line(e_.get('sessionId', ''))}")
+            for e_, why in on_hold:
+                print(f"held: {_named(e_)} - {_one_line(why)}")
             for e_, why in gone:
                 print(f"ccwho restore: not reopening {_named(e_)}"
                       f" - {_one_line(why)}", file=sys.stderr)
@@ -4945,6 +5009,12 @@ def restore(argv):
                     windows = sum(1 for e_ in group if engine.restore_command(e_)
                                   and not fill.get(e_.get("sessionId", "")))
                     launches.append((app, group, script, windows))
+            if not launches and on_hold and not (unusable or gone or waiting):
+                more = [f"{len(windowless)} ran in Claude Desktop or a program"] if windowless else []
+                more += ([f"{len(running) + len(starting)} already running or starting"]
+                         if running or starting else [])
+                print(", ".join([f"nothing reopened: {len(on_hold)} held"] + more) + ".")
+                return 0
             if not launches and windowless and not (unusable or gone or waiting):
                 live_ = len(running) + len(starting)
                 print(f"nothing to reopen in a window: {len(windowless)} ran in Claude Desktop"
@@ -5029,6 +5099,15 @@ def restore(argv):
                   " - each is in a new window.")
         if n:
             print(f"opened {n} window(s). each is at its project, resuming its own session.")
+        words = {}
+        for app, group, *_ in launches:
+            for e_ in group:
+                word = engine.start_word(e_)
+                words[word] = words.get(word, 0) + 1
+        if on_hold or set(words) - {"claude"}:
+            print("started: " + ", ".join(f"{k} with {w}" for w, k in sorted(words.items()))
+                  + (f". Held: {len(on_hold)}, start {'it' if len(on_hold) == 1 else 'them'} yourself"
+                     if on_hold else ""))
         _restore_failed(failed, opened=n + len(filled))
         return 1 if failed else 0
 
@@ -5053,6 +5132,39 @@ def restore(argv):
     return 0
 
 
+KEEP_USAGE = ("usage: ccwho keep <session>   the account it runs on now is the right one:"
+              " its `was ...` mark goes")
+
+
+def keep(argv):
+    """A session you moved to another account yourself: stop marking it."""
+    if not argv:
+        print(KEEP_USAGE, file=sys.stderr)
+        return 2
+    status = {}
+    rows, _ = scan(cache={}, status=status, session_apps=False, samples=0)
+    row, rc = _named_one("keep", argv[0], rows)
+    if rc:
+        return rc
+    if row is None:
+        hole = not_read_whole(status)
+        print(f"ccwho keep: no running session is called {argv[0]!r}"
+              + (f" - {hole}, so it may be running; rerun" if hole else " - see the names: ccwho ls"),
+              file=sys.stderr)
+        return 4 if hole else 1
+    who = engine.brief.short_id(row.get("sessionId", ""))
+    if not row.get("account_was"):
+        print(f"{who} runs on the account it should - nothing to keep")
+        return 0
+    why = engine.keep_account(row)
+    if why:
+        print(f"ccwho keep: {why}", file=sys.stderr)
+        return 1
+    print(f"{who} stays on {row.get('account_now') or 'the account it runs on'}"
+          f" (was {row['account_was']})")
+    return 0
+
+
 # What each command takes, in one place, so every command keeps the same rules
 # (the owner's CLI revamp, 2026-10-06): --help or -h prints its usage, exit 0,
 # and runs nothing; an unknown flag, a stray word, or a flag without its value
@@ -5065,8 +5177,9 @@ COMMAND_TAKES = {
              "usage: ccwho show [<session>] [--all] [--json] [--no-color]   what that session was working on;"
              " no session: this one, from inside a session"),
     "open": ((), (), None, OPEN_USAGE),
-    "restore": (("--open", "--check", "--list", "--windows", "--no-color", "--no-links"), ("--from",), 0,
-                "usage: ccwho restore [--open | --check] [--from PATH] [--no-color] [--no-links]\n"
+    "restore": (("--open", "--check", "--list", "--windows", "--plain", "--no-color", "--no-links"),
+                ("--from",), 0,
+                "usage: ccwho restore [--open [--plain] | --check] [--from PATH] [--no-color] [--no-links]\n"
                 "       ccwho restore --list\n"
                 "       ccwho restore --windows"),
     "ps": (("--helpers", "--json", "--full"), ("--port",), 0, PS_USAGE),
@@ -5076,14 +5189,17 @@ COMMAND_TAKES = {
     "usage": (("--json",), (), None,
               "usage: ccwho usage [--json]          subscription usage, per account\n"
               "       ccwho usage name <id> <label>  a display name for an account"),
+    "keep": ((), (), 1, KEEP_USAGE),
     "purpose": ((), ("--session",), None, PURPOSE_USAGE),
     "now": ((), (), None, NOW_USAGE),
     # gone (D10): it takes what its usage names, and says where it went
     "directory": (("--json", "--named"), (), None, DIRECTORY_USAGE),
     "doctor": (("--json", "--no-color"), (), 0,
                "usage: ccwho doctor [--json] [--no-color]   is everything ccwho needs in place?"),
-    "setup": (("--yes", "--no-hotkey", "--no-list", "--usage", "--no-usage"), ("--hotkey", "--proof"), 0,
+    "setup": (("--yes", "--no-hotkey", "--no-list", "--usage", "--no-usage", "--history", "--no-history"),
+              ("--hotkey", "--proof"), 0,
               "usage: ccwho setup [--yes] [--hotkey KEY] [--no-hotkey] [--no-list] [--usage | --no-usage]\n"
+              "       ccwho setup --history | --no-history\n"
               "       KEY: one of " + ", ".join(
                   f"{k} (the default)" if k == setup.DEFAULT_HOTKEY else k for k in setup.HOTKEYS)),
     # --out: where a test writes its manifest
@@ -5236,6 +5352,8 @@ def main(argv=None):
         return show(argv[1:])
     if argv and argv[0] == "open":
         return _interruptible(lambda args: open_session(args, from_index=True), argv[1:], "open")
+    if argv and argv[0] == "keep":
+        return keep(argv[1:])
     if argv and argv[0] == "url":
         return url(argv[1:])
     if argv and not argv[0].startswith("-"):
@@ -5248,6 +5366,7 @@ def main(argv=None):
         print("\nusage: ccwho                                      the live list (on a terminal)")
         print("       ccwho save                                 record the live fleet (BEFORE a reboot)")
         print("       ccwho restore [--open] [--from PATH] [--no-color] [--no-links]  list it back / reopen them")
+        print("       ccwho restore --open --plain               ... and what is held too, with plain claude")
         print("       ccwho restore --check                      would it restore? (run BEFORE you reboot)")
         print("       ccwho restore --list                       every saved manifest, and what it holds")
         print("       ccwho restore --windows                    open Rex's windows again (after a restart)")
@@ -5272,6 +5391,8 @@ def main(argv=None):
         print("       ccwho doctor [--json] [--no-color]         is everything ccwho needs in place?")
         print("       ccwho setup [--yes] [--hotkey KEY] [--no-hotkey] [--no-list]  install what ccwho needs, once")
         print("       ccwho setup --no-usage | --usage           turn usage info off / back on")
+        print("       ccwho setup --no-history | --history       do not read the shell history / read it again")
+        print("       ccwho keep <session>                       the account it runs on now is the right one")
         print("       ccwho open <session>                       go to it: its window (iTerm2, Terminal.app),")
         print("                                                  a window for a background one, or reopen")
         print("                                                  an ended one. <session>: its id, name, tty,")

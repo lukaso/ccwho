@@ -8,6 +8,7 @@ import struct
 import unittest
 
 import ccwho_procs as procs
+import testkit  # noqa: F401 - no test reads your shell's history
 
 TOKEN = "sk-ant-FAKE-0000-must-never-leave-the-read"
 SID = "52bbbe00-ccf8-45fa-9cc8-8cda94980569"

@@ -1453,6 +1453,80 @@ class TestRefreshRate(unittest.TestCase):
                          True)
 
 
+class TestASessionOnAnotherAccount(UiTest):
+    """The row says it in amber, and the detail's `keep` is a click that does it."""
+
+    def setUp(self):
+        self.row = dict(LIVE, account_was="work", account_now="home")
+        self.collector = FakeCollector(ui.Fleet([self.row, BUSY], True, "12:00:00"))
+        self.kept, self.answer = [], ""
+        self.collector.keep_account = lambda row: self.kept.append(row["sessionId"]) or self.answer
+
+    def part(self, app, field):
+        box = app.query_one("#brief")
+        return next((p for p, f in box.fields.items() if f == field), None)
+
+    async def open_detail(self, app, pilot):
+        await self.settled(pilot)
+        app.action_detail()
+        await self.settled(pilot)
+
+    async def test_the_mark_is_amber(self):
+        app = self.app(self.collector)
+        async with app.run_test(size=(160, 40)) as pilot:
+            await self.settled(pilot)
+            row = app.query(ui.Row).first()
+            spans = [(row._as_text(row.width).plain[s.start:s.end], str(s.style))
+                     for s in row._as_text(row.width).spans]
+            self.assertIn((" · home, was work", ui.ROLE_STYLE["cache_warn"]), spans)
+
+    async def test_enter_on_keep_keeps_it(self):
+        adapter = FakeAdapter()
+        copied = []
+        adapter.copy = lambda text: copied.append(text) or ""
+        app = self.app(self.collector, adapter)
+        async with app.run_test(size=(160, 40)) as pilot:
+            await self.open_detail(app, pilot)
+            box = app.query_one("#brief")
+            box.focus()
+            box.lit = self.part(app, "fix")
+            box.action_copy()
+            await self.settled(pilot)
+            self.assertEqual((len(copied), self.kept), (1, []))             # control: a copy
+            box.lit = self.part(app, "keep")
+            box.action_copy()
+            await self.settled(pilot)
+            self.assertEqual(self.kept, [LIVE["sessionId"]])
+            self.assertEqual(len(copied), 1)
+            self.assertNotIn("was work", self.screen_text(app))
+
+    async def test_a_click_on_keep_keeps_it(self):
+        app = self.app(self.collector)
+        async with app.run_test(size=(160, 40)) as pilot:
+            await self.open_detail(app, pilot)
+            lines = [str(line) for line in app.query_one("#brief").content.split()]
+            box = app.query_one("#brief")
+            for y in range(box.size.height):
+                text = "".join(s.text for s in box.render_line(y))
+                if "keep home" in text:
+                    await pilot.click("#brief", offset=(text.index("keep home") + 2, y))
+                    break
+            else:
+                self.fail("no keep on screen: " + " ".join(lines))
+            await self.settled(pilot)
+            self.assertEqual(self.kept, [LIVE["sessionId"]])
+
+    async def test_one_that_could_not_be_saved_stays(self):
+        self.answer = "could not save: no space"
+        app = self.app(self.collector)
+        async with app.run_test(size=(160, 40)) as pilot:
+            await self.open_detail(app, pilot)
+            app.action_keep_account(LIVE["sessionId"])
+            await self.settled(pilot)
+            self.assertIn("no space", self.screen_text(app))
+            self.assertIn("was work", self.screen_text(app))
+
+
 if __name__ == "__main__":
     unittest.main()
 

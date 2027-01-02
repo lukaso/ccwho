@@ -15,6 +15,7 @@ import time
 import unittest
 
 import ccwho_engine as engine
+import testkit  # noqa: F401 - no test reads your shell's history
 import ccwho_procs as procs
 
 T = "Tue Sep 22 13:45:15 2026"

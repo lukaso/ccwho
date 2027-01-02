@@ -8,10 +8,18 @@ ccwho_dir() is a temp dir of the test module's own.
 The spawn rule is checked on each Python that runs ccwho (FORK_POINT,
 SPAWN_RULE_CHECK, SPAWN_RULE_SORTS): it reads CPython's own frames and fields.
 """
+import atexit
 import os
 import shutil
 import subprocess
 import tempfile
+
+# No test reads your shell's history, or writes the accounts of your sessions.
+# In the environment, not a patch: a hot reload in a test takes patches away,
+# and a ccwho that a test starts has them too.
+os.environ["CCWHO_HISTORY"] = ""
+os.environ["CCWHO_TEST_DIR"] = tempfile.mkdtemp(prefix="ccwho-test-starts-")
+atexit.register(shutil.rmtree, os.environ["CCWHO_TEST_DIR"], True)
 
 
 def pin_ccwho_dir(runner):

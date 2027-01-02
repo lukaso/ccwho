@@ -144,6 +144,7 @@ def doctor_checks(facts):
         out.append(_check("hotkey reach", True, unused, ""))
         out.append(_check("iTerm2 status hook", True, unused, ""))
         out += usage_checks(facts.get("usage_roots"), facts.get("usage_newest_age"))
+        out += starts_checks(facts.get("starts"))
         out += skill_checks(facts.get("skill_roots"))
         return out
 
@@ -160,8 +161,31 @@ def doctor_checks(facts):
         " ccwho will not write that file for you)"))
 
     out += usage_checks(facts.get("usage_roots"), facts.get("usage_newest_age"))
+    out += starts_checks(facts.get("starts"))
     out += skill_checks(facts.get("skill_roots"))
     return out
+
+
+def starts_checks(f):
+    """The shell history that says which word of yours started a session: a row
+    only for a person with two accounts or more. None of it is a fault of
+    ccwho's but a zsh that keeps no times - one line puts that right."""
+    if not f or f.get("accounts", 0) < 2:
+        return []
+    path, state = f.get("path"), f.get("state")
+    if state == "off":
+        said, ok = "off: the shell history is not read - `ccwho setup --history` turns it on", True
+    elif state == "none":
+        said, ok = ("no shell history that says when a line was typed (bash keeps none): a session"
+                    " on another account is marked, and its start word is not known"), True
+    elif state == "no-times":
+        said, ok = f"{path} does not say when a line was typed: no start word can be learned", False
+    elif f.get("words"):
+        said, ok = f"{f['words']} learned from {path}", True
+    else:
+        said, ok = (f"none learned from {path} yet - zsh must write a line as you type it:"
+                    " setopt INC_APPEND_HISTORY (INC_APPEND_HISTORY_TIME writes it too late)"), True
+    return [_check("start words", ok, said, "add to ~/.zshrc: setopt EXTENDED_HISTORY INC_APPEND_HISTORY")]
 
 
 def usage_checks(roots, newest_age=None):

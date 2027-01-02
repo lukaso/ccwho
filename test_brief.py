@@ -10,6 +10,7 @@ import json
 import unittest
 
 import ccwho_brief as brief
+import testkit  # noqa: F401 - no test reads your shell's history
 
 
 def user(text, ts="2026-09-18T10:00:00.000Z"):

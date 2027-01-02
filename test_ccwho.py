@@ -10390,12 +10390,13 @@ class TestTheBriefInParts(unittest.TestCase):
     def test_every_value_says_which_field_it_is(self):
         b = self.brief()
         whole = {"project": "webshop", "purpose": "runs the company",
-                 "account": "work", "provider": "anthropic"}
+                 "account": "work", "provider": "anthropic", "account_was": "side",
+                 "sessionId": "a1b2c3d4-1111-4222-8333-444455556666", "cwd": "/p"}
         fields = [(f, v) for line in ccwho.brief_parts(b, whole, fields=True)
                   for _, _, v, f in line if v or f]
         self.assertEqual([f for f, _ in fields],
-                         ["id", "project", "title", "purpose", "account", "recap", "goal",
-                          "you_said", "closing", "tty", "pid", "name", "cwd", "session_id",
+                         ["id", "project", "title", "purpose", "account", "fix", "keep",
+                          "recap", "goal", "you_said", "closing", "tty", "pid", "name", "cwd", "session_id",
                           "resume"])
         self.assertEqual(tuple(f for f, _ in fields), ccwho.BRIEF_FIELDS,
                          "the order a screen follows is the order they come in")

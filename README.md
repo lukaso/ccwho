@@ -539,7 +539,7 @@ but not run since Tuesday, a link handler calling a copy of ccwho that was delet
 so each gets a check. Read-only by design: a tool that rewrites another tool's
 config without asking is how that happened in the first place. The live list
 shows the first fault on its warning line, and looks every 5 minutes. It leaves
-out two checks that `ccwho doctor` makes: Accessibility (that check is also
+out three checks that `ccwho doctor` makes: the start words (a history without times), Accessibility (that check is also
 macOS's request for it, and the list does not ask for a permission unasked) and
 iTerm2's own status hook (ccwho does not need it).
 
@@ -558,6 +558,7 @@ or Terminal.app timed out, its line says when ccwho asks again (`asks it again i
 | the topic | `~/.claude/projects/*/<sessionId>.jsonl` (head + tail read only) |
 | the recap | the same transcript, `system` / `away_summary` records |
 | old sessions | the index, `~/.ccwho/` |
+| the word that started a session | your shell history (zsh with times, fish), read only; kept in `~/.ccwho/starts.json` |
 | processes an agent started | the session id in each process's environment (`sysctl`) |
 | ports | `lsof -iTCP -sTCP:LISTEN` |
 | open Codex threads | the lock files in `~/.codex/thread-writer-locks` (`lsof`), `session_index.jsonl`, each transcript's first line and last turn |
@@ -788,11 +789,13 @@ red machine.
 ccwho save                 # capture the live fleet
 ccwho restore              # ...what was open, about what, how to reopen it
 ccwho restore --open       # ...actually reopen them, in their old panes where iTerm2 restored them
+ccwho restore --open --plain  # ...and what is held too, with plain `claude`
 ccwho restore --check      # would it restore? run this BEFORE you reboot
 ccwho restore --list       # every saved manifest and what it holds
 ccwho restore --windows    # open Rex's windows again, each with its tab
 ccwho restore --from PATH  # an older manifest
 ccwho open <session>       # focus that session, or reopen it if its window is gone
+ccwho keep <session>       # the account it runs on now is the right one
 ```
 
 ```
@@ -814,6 +817,32 @@ all of what runs, it marks the ones it saw, keeps the other lines and says so.
 fleet: `latest` read `/compact`, `go ahead` and `let's try 2-4` for three of the
 seventeen, while `opened` read `rebuild the index` for another. Rows are in
 dashboard order, so what was waiting on you is at the top and still carries its ask.
+
+**On the account it was on, by your own word.** If you have two subscriptions, you
+start some sessions with a word of your own - a shell function, an alias, a script,
+`workclaude` say. Resumed with `claude --resume`, such a session spends the other
+account. So ccwho remembers the account each session ran on, and the word that started
+it, and resumes it with that word: `workclaude --resume <id>`. It does not know what the
+word does, and never prints or keeps what it sets.
+
+- **It reads your shell history** to learn the word: zsh's with times, or fish's. A line
+  counts only when it was typed just before that very claude started, or names that
+  session's id. It keeps the word, and the value of `--model`, `--permission-mode` and
+  `--effort`, in `~/.ccwho/starts.json` and in each save - no other part of the line.
+  The account is kept as the hash of a token or the path of a config dir.
+  `ccwho setup --no-history` stops it and removes the words; `--history` starts it again.
+- zsh keeps the times with `setopt EXTENDED_HISTORY INC_APPEND_HISTORY` in `~/.zshrc`.
+  bash keeps none that ccwho can use. `ccwho doctor` says what it reads, and how many
+  words it has, when you have two accounts or more.
+- **Held.** When a session ran on another account and ccwho does not know the word, or
+  the word starts a session by itself, ccwho does not open it. `restore` names it and
+  says why; you start it. `restore --open --plain` opens those too, with plain `claude`.
+- **On another account than before.** A session that something else resumed on the wrong
+  account says so in the list, in amber: `home, was work`. Its detail (→) gives the line
+  that puts it back, and `keep`: a click, or `ccwho keep <session>`, when the move was
+  yours. Resume it with another word yourself, and ccwho takes that as your choice.
+
+With one account, none of this shows.
 
 **Back where it was.** A save records the iTerm2 pane each session is in, and that
 tab's title. When iTerm2 restores its windows after a restart, it gives each pane
@@ -947,6 +976,7 @@ ccwho open <session>    # go to it: its window, a window for a background one, o
 ccwho save              # record the live fleet (before a reboot)
 ccwho restore [--open]  # list it back, or reopen the windows
 ccwho restore --check   # would it restore? before a reboot
+ccwho keep <session>    # it runs on another account than before, and that is right
 ccwho usage [name <id> <label>]  # usage per account, Codex too
 ccwho kill <pid>|:<port>|<session> [--pid]  # a process tree, a port's holder, or what a session started - lists, then asks
 ccwho clean [--mine]    # kill what ended sessions left behind - lists, then asks
@@ -1054,6 +1084,11 @@ The keys of every record:
 - `errors`: why `sessionId`, `account` or `ended` is `null`, as
   `{"account": {"code": "...", "fix": "..."}}`; `{}` when none of them is. The codes are
   below.
+
+A running Claude Code session in `ls --json` also has `start_word`, the word of your own
+that resumes it (`""`: not known), and `account_was` and `account_now`, both `""` unless it
+runs on another account than it did
+([restore](#ccwho-save--restore---a-reboot-stops-being-a-one-way-door)).
 
 `show` adds the brief: `recap` (with `recap_ts`, `recap_age` and `turns_since_recap`),
 `goal`, `you_said`, `progress` and `closing`. `ls --json` adds the table's own fields

@@ -14,6 +14,7 @@ import tempfile
 import unittest
 
 import ccwho_usage as usage
+import testkit  # noqa: F401 - no test reads your shell's history
 
 TOKEN = "sk-ant-oat01-FAKE-0000-must-never-leave-the-read"
 SID = "c82fa2db-2e28-425d-aecf-8db87808774b"

@@ -15,6 +15,7 @@ import unittest
 from unittest import mock
 
 import ccwho_index as index
+import testkit  # noqa: F401 - no test reads your shell's history
 
 
 def rec(**kw):

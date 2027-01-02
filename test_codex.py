@@ -12,6 +12,7 @@ import unittest
 
 import ccwho_engine as engine
 import ccwho_procs as procs
+import testkit  # noqa: F401 - no test reads your shell's history
 
 A = "01a5eee7-6c14-78f1-b45a-ff4eb61ca7c8"
 B = "01a5eee7-6cd2-7c42-9b31-4791f33c98c3"

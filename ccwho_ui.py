@@ -72,6 +72,7 @@ ROLE_STYLE = {"mark": "",              # the state's own colour, from STATE_STYL
               "account": "dim",        # which account the row spends (usage)
               "cache": "dim",          # a large session's size, its cache's minutes
               "cache_warn": "bold #e5a50a",    # amber: its cache expires soon
+              "account_was": "bold #e5a50a",   # amber: on another account than it should be
               "pad": ""}
 
 # The usage line's styles (ccwho_usage.STYLES), as ANSI colour names so the
@@ -368,7 +369,9 @@ class Brief(Static):
 
     def action_copy(self):
         value = self.values.get(self.lit)
-        if value:
+        if value and self.fields.get(self.lit) == "keep":
+            self.app.action_keep_account()
+        elif value:
             self.app.action_copy_value(value)
 
     def action_leave(self):
@@ -2409,7 +2412,9 @@ class CcwhoUi(App):
                         # a click copies the value itself, not a place in a list
                         # a refresh may have rebuilt; the part's number is what
                         # lights up, so one value in two places lights once
-                        piece.stylize(Style(meta={"@click": f"app.copy_value({value!r})",
+                        does = ("app.keep_account" if field == "keep"
+                                else f"app.copy_value({value!r})")
+                        piece.stylize(Style(meta={"@click": does,
                                                   "part": n, "value": value,
                                                   "field": field}))
                         n += 1
@@ -3466,6 +3471,33 @@ class CcwhoUi(App):
         shown = engine.truncate(" ".join(value.split()), 40)
         self.said(f"could not copy: {answer}" if answer else f"copied {shown}")
 
+    def action_keep_account(self, sid=None):
+        """`keep` in the detail: the account this session runs on is the right
+        one. Off the UI thread: it reads the process and waits for a lock."""
+        row = self.selected_row() if sid is None else next(
+            (r for r in self.fleet.rows if r.get("sessionId") == sid), None)
+        if row and row.get("account_was"):
+            self.keeping_account(row)
+
+    @work(thread=True)
+    def keeping_account(self, row):
+        try:
+            why = self.collector.keep_account(row)
+        except Exception as ex:         # a click must never end the list
+            why = f"could not save ({type(ex).__name__})"
+        self.call_from_thread(self.account_kept, row.get("sessionId"), why)
+
+    def account_kept(self, sid, why):
+        if why:
+            self.said(why)
+            return
+        for r in self.fleet.rows:       # the next scan reads the same from disk
+            if r.get("sessionId") == sid:
+                r["account_was"] = r["account_now"] = ""
+        self.said(f"{engine.brief.short_id(sid)} stays on this account")
+        self.rebuild()
+        self.repaint_detail()
+
     def said(self, text, row=None):
         """What happened, in the words you chose the session by.
 
@@ -3893,6 +3925,10 @@ class Collector:
             return runner.reopen_ended(row.get("sessionId", ""))
         except Exception as ex:
             return f"could not reopen ({type(ex).__name__})"
+
+    def keep_account(self, row):
+        """The account it runs on is the right one (engine.keep_account)."""
+        return engine.keep_account(row)
 
     def kill_prepare(self, mode, target):
         return engine.kill_prepare(mode, target)

@@ -30,7 +30,7 @@ KEEP_SECONDS = 90 * 86400       # a session not seen for this long is forgotten
 RESTART_WINDOW = 1800           # a claude this soon after a restart was not chosen by a person
 SLOW_LAUNCHER = 60              # a launcher may ask a password manager before it starts claude
 READ_AT_MOST = 4 * 1024 * 1024  # some 100,000 commands; read in under a second
-LONGEST_LINE = 4096             # a longer one is pasted text: only its start is looked at
+LONGEST_LINE = 4096             # a longer one has pasted text in it
 LOCK_SECONDS = 1.0
 
 _ID = re.compile(r"[0-9A-Za-z][0-9A-Za-z_-]{7,63}\Z")
@@ -56,7 +56,7 @@ _NOT_A_LAUNCHER = frozenset(
 _SHORT = re.compile(r"\s*(?:cd\s[^\n]*&&\s*)?[\w.-]+(?:\s+--(?:model|permission-mode|effort)[=\s]\s*\S+)*\s*\Z")
 _MAY_RUN_CLAUDE = re.compile(r"(?:^|[\s/;&|(])claude(?:\s|\Z)")
 _RESUMES = re.compile(r"\s(?:--resume|-r)[=\s]")         # ...or one that resumes
-_RESUMES_ID = re.compile(r"\s--resume[=\s]\s*([0-9A-Za-z][0-9A-Za-z_-]{7,63})(?=\s|\Z)")
+_QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"", re.S)
 
 
 # ------------------------------------------------------------ what a line says
@@ -108,17 +108,10 @@ def _clear(words):
     return word, opts, sid, conf
 
 
-def _long_line(text):
-    """parse_line of a line with pasted text in it: shlex takes seconds to
-    read one. Never clear."""
-    word = text.split(None, 1)[0]
-    found = _RESUMES_ID.search(text)
-    sid = found.group(1) if found else ""
-    if os.path.basename(word) == "claude":
-        return {"kind": "plain", "word": "claude", "opts": [], "resume": sid, "conf": None}
-    if sid and not _program(word, _CORE_BIN):
-        return {"kind": "unclear", "word": "", "opts": [], "resume": sid, "conf": None}
-    return None
+def _short(text):
+    """The line with each long quoted text in it as a short one: shlex takes
+    seconds to read a pasted page, and what it says is not for a shell."""
+    return _QUOTED.sub(lambda m: m.group() if len(m.group()) < 200 else "'...'", text)
 
 
 def parse_line(text):
@@ -131,7 +124,9 @@ def parse_line(text):
     resumes a session in a way that may reach any account. Only the word, the
     options, the id and a CLAUDE_CONFIG_DIR leave the line: never the rest."""
     if len(text) > LONGEST_LINE:
-        return _long_line(text)
+        text = _short(text)
+        if len(text) > LONGEST_LINE:
+            return None
     try:
         if _SIMPLE.match(text):
             words = text.split()
@@ -382,18 +377,11 @@ def _first_look(sid, p, h, words, spent, account_id, plain=False):
     return _record(p, None, by="held", tied=plain, maybe=said["word"])
 
 
-def _renewed(rec, p, shell_fp, typed):
-    """Plain claude reached one token, and now reaches another: you made the
-    token new. Not when a launcher of yours is known for it."""
-    if not rec["auth"] or _same(rec["auth"], p["auth"]):
-        return False
-    return bool(rec["auth"]["token_fp"] and p["auth"]["token_fp"]) and (
-        (typed and not rec["word"]) or (rec["word"] == "claude" and _reaches(p, shell_fp)))
-
-
 def _reaches(p, shell_fp):
-    """Does a plain claude in a new shell get this process's token? Yes when the
-    shell ccwho runs in has it too, in another terminal."""
+    """Does a plain claude in a new shell get this process's token? The shell
+    ccwho runs in has it too, in another terminal - and the caller gives
+    shell_fp only while no other account was ever seen: a token exported by
+    hand, or left by a launcher, reaches a second terminal too (tmux)."""
     return bool(shell_fp) and p.get("apart") is True and p["auth"]["token_fp"] == shell_fp
 
 
@@ -413,14 +401,12 @@ def _settled(rec, p, shell_fp):
     return rec
 
 
-def _judge(rec, p, line, twin, shell_fp=""):
+def _judge(rec, p, line, twin):
     """The record after its session was seen in a new process, or with a line
     now known to have started it."""
     now = dict(rec, pid=p["pid"], start=p["start"], tied=False)
     if twin:                        # it went on in a process another session was in
         return dict(now, tied=True)
-    if _renewed(rec, p, shell_fp, line is not None and line["kind"] == "plain"):
-        return dict(now, auth=p["auth"], tied=line is not None)
     if line is None:
         return now
     conf, kind = line["conf"], line["kind"]
@@ -472,8 +458,7 @@ def scan(recs, procs, h, now=None, restarts=(), spent=None, account_id=None, she
                 out[sid] = _record(p, p["auth"])
             elif not here:
                 soon = any(up is not None and 0 <= p["start"] - up <= RESTART_WINDOW for up in restarts)
-                out[sid] = (dict(rec, pid=p["pid"], start=p["start"], tied=False,
-                                 **({"auth": p["auth"]} if _renewed(rec, p, shell_fp, False) else {}))
+                out[sid] = (dict(rec, pid=p["pid"], start=p["start"], tied=False)
                             if soon or _same(rec["auth"], p["auth"]) else _record(p, p["auth"]))
             continue
         line = _started_by(p, h, procs.values())
@@ -482,7 +467,7 @@ def scan(recs, procs, h, now=None, restarts=(), spent=None, account_id=None, she
         elif rec is None:
             out[sid] = _judge(_record(p, None), p, line, None)
         else:
-            out[sid] = _judge(rec, p, line, twin, shell_fp)
+            out[sid] = _judge(rec, p, line, twin)
             if out[sid]["by"] == "held":
                 later[sid] = out[sid]["tied"]
     if later:
@@ -553,6 +538,20 @@ def _off_path(d):
 def is_off(d):
     """`ccwho setup --no-history`: on disk, for the autosave job too."""
     return os.path.exists(_off_path(d))
+
+
+def _several_path(d):
+    return os.path.join(d, "several-accounts")
+
+
+def is_several(d):
+    """Was a second account seen here, ever? Its sessions and its readings age out."""
+    return os.path.exists(_several_path(d))
+
+
+def note_several(d):
+    with contextlib.suppress(OSError), open(_several_path(d), "w"):
+        pass
 
 
 def clean(v):

@@ -4775,7 +4775,7 @@ def restore(argv):
     if "--from" in argv:                    # its path is no mode: --from=--open
         at = argv.index("--from")
         argv = argv[:at] + argv[at + 2:]
-    plain = "--plain" in argv
+    named, plain = path, "--plain" in argv
     if plain and "--open" not in argv:
         print("ccwho restore: --plain goes with --open", file=sys.stderr)
         print(COMMAND_TAKES["restore"][3], file=sys.stderr)
@@ -4843,7 +4843,7 @@ def restore(argv):
             else:
                 print(f"held: {_named(e_)} - {_one_line(why)}")
         if len(ran) < len(away):
-            print(engine.HELD_TOO)
+            print(engine.held_too(named))
         if away and ok and not ready:
             print(f"nothing to reopen in a window: {len(away)} ran in Claude Desktop"
                   " or a program." if len(ran) == len(away) else
@@ -4945,7 +4945,7 @@ def restore(argv):
             for e_, why in on_hold:
                 print(f"held: {_named(e_)} - {_one_line(why)}")
             if on_hold:
-                print(engine.HELD_TOO)
+                print(engine.held_too(named))
             for e_, why in gone:
                 print(f"ccwho restore: not reopening {_named(e_)}"
                       f" - {_one_line(why)}", file=sys.stderr)
@@ -5128,7 +5128,8 @@ def restore(argv):
         status["source_ok"] = False
     # one seen running runs, whatever else could not be read (as `ccwho open`)
     live = {sid: r for r in rows for sid in engine.answers_for(r) if sid}
-    sys.stdout.write(engine.render_restore(man, color=color, links=links, live=live))
+    sys.stdout.write(engine.render_restore(man, color=color, links=links, live=live,
+                                            path=named))
     sys.stdout.write("\nadd --open to reopen these, each in the terminal app it was in.\n")
     if not status.get("source_ok", False):
         print("\nccwho restore: could not read which sessions run now - do not resume one"

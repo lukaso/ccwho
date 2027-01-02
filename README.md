@@ -837,14 +837,16 @@ word does, and never prints or keeps what it sets.
 - **Held.** When a session ran on a token account and ccwho does not know the word, or
   the word starts a session by itself, ccwho does not open it. `restore` names it and
   says why; you start it. `restore --open --plain` opens those too, with plain `claude`.
-  A token that your start file exports is no reason to hold one: ccwho knows that plain
-  `claude` reaches it once you run ccwho in another terminal that has the same token.
+  If your shell's start file exports the only account you have, a token, nothing is held
+  once you ran ccwho in a second terminal: plain `claude` reaches it.
 - **On another account than before.** A session that something else resumed on the wrong
   account says so in the list, in amber: `home, was work`. Its detail (→) gives the line
   that puts it back, and `keep`: a click, or `ccwho keep <session>`, when the move was
   yours. Resume it with another word yourself, and ccwho takes that as your choice.
 
-With one login and no token, none of this shows: every line is `claude --resume`.
+With one login and no token, nothing is held or marked. ccwho tells accounts apart by
+token and by config dir, not by API key. A token you made new counts as another account:
+`ccwho keep`, or a start with your word, settles it.
 
 **Back where it was.** A save records the iTerm2 pane each session is in, and that
 tab's title. When iTerm2 restores its windows after a restart, it gives each pane

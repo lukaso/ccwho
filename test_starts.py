@@ -175,11 +175,15 @@ class TestTheHistoryFile(unittest.TestCase):
             longest[0] = max(longest[0], len(text))
             return real(text, **kw)
         with mock.patch.object(starts.shlex, "shlex", lex):
-            self.assertEqual(starts.parse_line(pasted)["kind"], "plain")
-            self.assertEqual(starts.parse_line(f"claude --resume {A} " + pasted)["resume"], A)
-            self.assertEqual(starts.parse_line(f"acct --resume {A} " + pasted)["kind"], "unclear")
-            self.assertEqual(starts.parse_line("FOO=1 " + pasted + f" --resume {A}")["kind"], "unclear")
-            self.assertIsNone(starts.parse_line("echo " + pasted))
+            for cut in (pasted, "claude 'x y'"):        # the same answer, long or short
+                self.assertEqual(starts.parse_line(cut)["kind"], "plain")
+                self.assertEqual(starts.parse_line(f"claude --resume {A} " + cut)["resume"], A)
+                self.assertEqual(starts.parse_line(f"acct --resume {A} " + cut)["kind"], "unclear")
+                self.assertEqual(starts.parse_line(f"FOO=1 {cut} --resume {A}")["resume"], A)
+                self.assertIsNone(starts.parse_line("echo " + cut))
+                said = cut[:-1] + f' it\\"s claude --resume {A} '
+                self.assertIsNone(starts.parse_line('gh issue create --body "' + said.replace("'", "") + '"'))
+            self.assertIsNone(starts.parse_line("claude " + "x y " * 50_000))
             self.assertLessEqual(longest[0], starts.LONGEST_LINE)
             starts.parse_line(f"workclaude --model 'opus' --resume {A}")
             self.assertGreater(longest[0], 0)                                # control
@@ -333,13 +337,15 @@ class TestWhatChangesTheRecord(unittest.TestCase):
             self.assertEqual((got["auth"], got["word"]), (WORK, ""))
             self.assertTrue(starts.moved(got, HOME))
 
-    def test_a_token_made_new_is_the_same_plain_claude(self):
+    def test_another_token_is_marked_also_after_a_plain_claude(self):
+        # a token made new looks the same as a second account: say it, and ask
         h = hist((0, f"claude --resume {A}"))
         p = dict(proc(auth=SIDE, args=f"claude --resume {A}"), apart=True)
-        for word, fp, want in (("", "", SIDE), ("claude", SIDE["token_fp"], SIDE),
-                               ("claude", "", WORK), ("workclaude", SIDE["token_fp"], WORK)):
-            got = look(A, self.rec(word=word), p, h, shell_fp=fp)
-            self.assertEqual(got["auth"], want, (word, fp))
+        for word in ("", "claude", "workclaude"):
+            for history in (h, None):
+                got = look(A, self.rec(word=word), p, history, shell_fp=SIDE["token_fp"], restarts=(T,))
+                self.assertEqual(got["auth"], WORK, word)
+                self.assertTrue(starts.moved(got, SIDE))
 
 
 class TestWithNoHistory(unittest.TestCase):
@@ -1150,11 +1156,23 @@ class TestOneLogin(World):
                 self.assertEqual(engine.restore_command(row(**got)), self.PLAIN)
                 self.assertEqual(engine.held_note(self.E), "")
 
-    def test_a_word_of_yours_is_not_typed_either(self):
+    def test_the_word_that_started_it_is_typed(self):
+        # it may set more than ccwho sees of a process: flags, an API key
         got = self.learned(auth=HOME, word="yolo")[100]
-        self.assertEqual((got["start_word"], got["start"]["word"]), ("", "yolo"))
+        self.assertEqual(got["start_word"], "yolo")
+        self.assertEqual(engine.restore_command(self.E), f"cd /p/webshop && yolo --resume {A}")
+
+    def test_a_launcher_that_picks_its_session_holds_nothing(self):
+        self.typed((0, "deskbot"))
+        self.note((A, 100, 0, HOME, "claude --resume desk"))
         self.assertEqual(engine.restore_command(self.E), self.PLAIN)
-        self.assertEqual(engine.start_word(self.E), "claude")
+
+    def test_a_second_account_once_seen_is_remembered(self):
+        self.typed((-7000, self.LINES[0]))
+        self.note((A, 200, 0, HOME, f"claude --resume {A}"), (B, 201, 0, WORK, "claude"))
+        self.assertIsNone(engine.restore_command(self.E))
+        starts.update(self.d, lambda recs: {A: recs[A]})            # the other one aged out
+        self.assertIsNone(engine.restore_command(self.E))
 
     def test_from_the_second_account_on_it_counts(self):
         self.typed((-7000, self.LINES[0]))
@@ -1164,8 +1182,22 @@ class TestOneLogin(World):
         self.note((A, 200, 0, HOME, f"claude --resume {A}"), (B, 201, 0, WORK, "claude"))
         self.assertIsNone(engine.restore_command(self.E))
 
+    def test_a_saved_session_of_another_dir_is_a_second_account(self):
+        self.note((B, 100, 0, HOME, "claude"))
+        self.typed((-7000, self.LINES[0]))
+        self.assertEqual(engine.restore_command(dict(self.E, configDir="")), self.PLAIN)     # control
+        self.assertIsNone(engine.restore_command(dict(self.E, configDir="/u/.claude-work")))
+
+    def test_two_tokens_are_not_remembered_for_ever(self):
+        self.note((A, 100, 0, WORK, "claude"))
+        self.note((A, 200, 9000, SIDE, f"claude --resume {A}"))     # perhaps one, made new
+        self.assertFalse(starts.is_several(self.d))
+        self.note((A, 200, 9000, SIDE, f"claude --resume {A}"), (B, 201, 0, HOME, "claude"))
+        self.assertTrue(starts.is_several(self.d))
+
     def test_the_usage_readings_are_read_once_for_many_lines(self):
         os.makedirs(os.path.join(self.d, "usage"))
+        self.typed((-7000, self.LINES[0]))
         with mock.patch.object(engine.ccwho_usage, "load_readings", return_value=[]) as load:
             for _ in range(20):
                 self.assertEqual(engine.restore_command(self.E), self.PLAIN)
@@ -1184,6 +1216,48 @@ class TestOneLogin(World):
         self.note((A, 100, 0, HOME, "claude"))
         self.note((A, 200, 9000, CONF, f"claude --resume {A}"))
         self.assertEqual(engine.restore_command(dict(self.E, configDir="/u/.claude-work")), self.PLAIN)
+
+
+class TestOneToken(World):
+    """A token in this shell, in another terminal than the session's, is proof
+    that plain claude reaches it only while no other account was ever seen."""
+    E = {"sessionId": A, "cwd": "/p"}
+
+    def setUp(self):
+        super().setUp()
+        token = "sk-ant-oat01-x"
+        self.auth = {"token_fp": engine.procs.token_fingerprint(token), "config_dir": ""}
+        os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = token
+
+    def test_alone(self):                                                           # control
+        self.note((A, 100, 0, self.auth, "claude"))
+        self.assertEqual(engine.restore_command(self.E), f"cd /p && claude --resume {A}")
+
+    def test_with_a_claude_that_does_not_have_it(self):
+        # the shell kept it from a launcher that exports, or tmux got it by hand
+        self.note((A, 100, 0, self.auth, "claude"), (B, 101, 0, HOME, "claude"))
+        self.assertIsNone(engine.restore_command(self.E))
+        self.assertEqual(engine._start_records()[A]["word"], "")
+
+    def test_when_the_other_account_comes_later(self):
+        self.note((A, 100, 0, self.auth, "claude"))
+        self.note((A, 100, 0, self.auth, "claude"), (B, 101, 50, HOME, "claude"))
+        self.assertIsNone(engine.restore_command(self.E))
+        self.assertIn("its start command is not known", engine.held_note(self.E))
+        self.assertEqual(engine.start_word(self.E), "claude")
+
+    def test_when_only_a_reading_names_a_login(self):
+        os.makedirs(os.path.join(self.d, "usage"))
+        with mock.patch.object(engine.ccwho_usage, "load_readings", return_value=[
+                {"session_id": B, "first_account": {"id": "login:x"}}]):
+            self.note((A, 100, 0, self.auth, "claude"))
+            self.assertIsNone(engine.restore_command(self.E))
+
+    def test_two_tokens_at_once_and_a_plain_resume(self):
+        self.note((A, 100, 0, WORK, "claude"), (B, 101, 0, self.auth, "claude"))
+        self.typed((9000, f"claude --resume {A}"))
+        got = self.note((A, 200, 9000, self.auth, f"claude --resume {A}"), (B, 101, 0, self.auth, "claude"))
+        self.assertEqual((got[200]["account_was"], got[200]["start"]["auth"]), ("work", WORK))
 
 
 class TestWhatIsNotWrittenAgain(World):
@@ -1310,6 +1384,10 @@ class TestARestoreUsesTheWords(Commands):
         rc, out = self.run_("restore", "--open")
         self.assertEqual((rc, self.runs), (0, []), out)
         self.assertIn("nothing reopened: 1 held", out)
+        old = os.path.join(self.d, "restore", "2027-01-15T0800.json")
+        for argv in (("restore", "--open", "--from", old), ("restore", "--from", old),
+                     ("restore", "--check", "--from", old)):
+            self.assertIn(f"ccwho restore --from {old} --open --plain", self.run_(*argv)[1], argv)
         self.assertIn("ccwho restore --open --plain", out.splitlines()[-2] + out.splitlines()[-1])
         rc, out = self.run_("restore", "--check")
         self.assertEqual(rc, 0, out)

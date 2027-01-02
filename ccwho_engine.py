@@ -3788,20 +3788,32 @@ def _start_of(entry):
     sid = entry["sessionId"]
     recs = _start_records()
     copy = starts.clean(entry.get("start"))
-    if _one_login([*recs.values(), *([copy] if copy else [])], entry):
+    rec = (recs.get(sid) or copy
+           or starts.ended(sid, recs, _start_history(), _Spent(), _account_id))
+    if rec is None:
         return None
-    return (recs.get(sid) or copy
-            or starts.ended(sid, recs, _start_history(), _Spent(), _account_id))
+    only = _only_account([*recs.values(), *([copy] if copy else [])], entry)
+    if only == "login" and (rec["own"] or not rec["word"]):
+        return None             # plain claude is right for it
+    if only != "token" and rec["auth"] and rec["auth"]["token_fp"] and rec["word"] == "claude":
+        return dict(rec, word="")       # it was proof while there was no other (starts._reaches)
+    return rec
 
 
-def _one_login(recs, entry=None):
-    """Was only one login ever seen, and no token? Then plain claude is right
-    for every session, and nothing is said, held or typed but that."""
-    seen = starts.accounts(recs)
-    if isinstance(entry, dict) and isinstance(entry.get("configDir"), str):
-        seen.add(("dir", _normal({"config_dir": entry["configDir"]})["config_dir"]))
-    return (len(seen) < 2 and all(kind == "dir" for kind, _ in seen)
-            and not any(str(i).startswith("token:") for i in _Spent().all()))
+def _only_account(recs, entry=None):
+    """"login" or "token" when that one account is all that was ever seen, else
+    "". With one login nothing is held: plain claude reaches it."""
+    if starts.is_several(starts_dir()):
+        return ""
+    seen, ids = starts.accounts(recs), {str(i) for i in _Spent().all()}
+    tokens = {v for kind, v in seen if kind == "token"} | {i[6:] for i in ids if i.startswith("token:")}
+    dirs = {v for kind, v in seen if kind == "dir"}
+    if not tokens and isinstance(entry, dict) and isinstance(entry.get("configDir"), str):
+        dirs.add(_normal({"config_dir": entry["configDir"]})["config_dir"])
+    login = bool(dirs) or any(i.startswith("login:") for i in ids)
+    if len(dirs) > 1 or (tokens and login):
+        return ""
+    return "login" if not tokens else "token" if len(tokens) == 1 else ""
 
 
 def restore_command(entry):
@@ -3843,7 +3855,10 @@ def own_start(entry):
     return f"cd {shlex.quote(str(entry['cwd']))} && {rec['word']}" if rec and rec["own"] else ""
 
 
-HELD_TOO = "to open all that is held, with plain claude: ccwho restore --open --plain"
+def held_too(path=None):
+    """The way to open what a restore holds, of the save it read."""
+    return ("to open all that is held, with plain claude: ccwho restore"
+            + (f" --from {shlex.quote(path)}" if path else "") + " --open --plain")
 
 
 def held_note(entry, way=False):
@@ -4104,10 +4119,10 @@ def entry_problem(entry, cwd_exists, transcript_for):
     return ""
 
 
-def render_restore(manifest, color=True, width=None, links=False, live=None):
+def render_restore(manifest, color=True, width=None, links=False, live=None, path=None):
     """The post-reboot view: what was open, what it was about, how to get it back.
     `live`: session id -> its row, for each that runs now - those get no
-    resume line."""
+    resume line. `path`: the save, when it was named (--from)."""
     c = _C if color else {k: "" for k in _C}
     live = live or {}
     entries = manifest_entries(manifest)
@@ -4167,7 +4182,7 @@ def render_restore(manifest, color=True, width=None, links=False, live=None):
             out.append("      %sno resume line (bad id or no cwd) - find it with: claude --resume%s\n"
                        % (c["dim"], c["reset"]))
     if any_held:
-        out.append("\n%s%s%s\n" % (c["dim"], HELD_TOO, c["reset"]))
+        out.append("\n%s%s%s\n" % (c["dim"], held_too(path), c["reset"]))
     skipped = m.get("skipped") if type(m.get("skipped")) is int else 0
     why = m.get("skippedWhy")
     if skipped and isinstance(why, dict) and why:
@@ -5126,9 +5141,15 @@ def note_starts(sessions, table, commands, ptable=None, cache=None, ttys=None):
             _started(table[pid][0]) for pid, (ppid, _s, cmd) in (ptable or {}).items()
             if str(ppid) == "1" and pid in table and "Rex Server.app/" in cmd))
 
+        here_now = [*recs.values(), *({"auth": p["auth"]} for p in newest.values())]
+        alone = _only_account(here_now)
+        if not alone and not starts.is_several(d) and any(k == "dir" for k, _ in starts.accounts(here_now)):
+            starts.note_several(d)      # two tokens may be one, made new: not for ever
+        shell_fp = _shell_fp() if alone == "token" else ""
+
         def change(now_on_disk):
             return starts.scan(now_on_disk, newest, history, restarts=ups, spent=_Spent(),
-                               account_id=_account_id, shell_fp=_shell_fp())
+                               account_id=_account_id, shell_fp=shell_fp)
         new = change(recs)
         if new != recs:
             try:
@@ -5136,7 +5157,7 @@ def note_starts(sessions, table, commands, ptable=None, cache=None, ttys=None):
             except OSError:             # a folder it may not write: this scan still says it
                 pass
         recs = new
-    out, one = {}, _one_login(recs.values())
+    out = {}
     for pid, (sid, auth) in mine.items():
         rec = recs.get(sid)
         if rec is None:
@@ -5144,7 +5165,7 @@ def note_starts(sessions, table, commands, ptable=None, cache=None, ttys=None):
         off = starts.moved(rec, auth)
         was = _account_name(rec["auth"], rec) if off else ""
         now = _account_name(auth) if off else ""
-        out[pid] = {"start": rec, "start_word": "" if one else rec["word"],
+        out[pid] = {"start": rec, "start_word": rec["word"],
                     # one name for both: one account in the person's own words
                     "account_was": "" if was == now != "other account" else was,
                     "account_now": "" if now == "other account" else now}

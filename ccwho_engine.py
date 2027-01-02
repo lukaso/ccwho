@@ -2298,7 +2298,7 @@ def resolve_open(session_id, live_rows, entries, source_ok=True):
             cmd = restore_command(e_)
             if cmd:
                 return ("resume", cmd)
-            if why := held_note(e_):
+            if why := held_note(e_, way=True):
                 return ("held", why)
     return ("missing", "")
 
@@ -3787,8 +3787,21 @@ def _start_of(entry):
     shell's history says of it."""
     sid = entry["sessionId"]
     recs = _start_records()
-    return (recs.get(sid) or starts.clean(entry.get("start"))
+    copy = starts.clean(entry.get("start"))
+    if _one_login([*recs.values(), *([copy] if copy else [])], entry):
+        return None
+    return (recs.get(sid) or copy
             or starts.ended(sid, recs, _start_history(), _Spent(), _account_id))
+
+
+def _one_login(recs, entry=None):
+    """Was only one login ever seen, and no token? Then plain claude is right
+    for every session, and nothing is said, held or typed but that."""
+    seen = starts.accounts(recs)
+    if isinstance(entry, dict) and isinstance(entry.get("configDir"), str):
+        seen.add(("dir", _normal({"config_dir": entry["configDir"]})["config_dir"]))
+    return (len(seen) < 2 and all(kind == "dir" for kind, _ in seen)
+            and not any(str(i).startswith("token:") for i in _Spent().all()))
 
 
 def restore_command(entry):
@@ -3810,8 +3823,9 @@ def restore_command(entry):
     word = starts.words(rec) or ("claude" if entry.get("_plain") is True else "")
     if not word:
         return None
-    # a session from another config dir is only found there
-    conf = str(entry.get("configDir", "") or "")
+    # a session from another config dir is only found there - and the dir it
+    # should run in is its record's: the one it runs in now may be the wrong one
+    conf = rec["auth"]["config_dir"] if rec and rec["auth"] else str(entry.get("configDir", "") or "")
     return "cd %s && %s%s --resume %s" % (shlex.quote(str(entry["cwd"])), starts.env(conf), word,
                                           shlex.quote(entry["sessionId"]))
 
@@ -3829,23 +3843,27 @@ def own_start(entry):
     return f"cd {shlex.quote(str(entry['cwd']))} && {rec['word']}" if rec and rec["own"] else ""
 
 
-def held_note(entry):
+HELD_TOO = "to open all that is held, with plain claude: ccwho restore --open --plain"
+
+
+def held_note(entry, way=False):
     """Why ccwho does not start this saved session itself, and what to do, or
-    "". A plain `claude` would run it on another account, and nothing would say so."""
+    "". A plain `claude` would run it on another account, and nothing would say so.
+    `way`: with the line that does it all the same, for this one session."""
     if not _resumable(entry) or entry.get("_plain") is True:
         return ""
     rec = _start_of(entry)
     why = starts.why_held(rec)
+    plain = f", or with plain claude: {restore_command(dict(entry, _plain=True))}" if way else ""
     if why == "own":
         return f"its launcher picks its own session - start it yourself: {own_start(entry)}"
     if why == "word":
         return (f"it ran on {_account_name(rec['auth'], rec)}, and its start command is not known"
-                " - start it yourself, or on the default login: ccwho restore --open --plain")
+                f" - start it yourself{plain}")
     if why == "account":
         line = (f": cd {shlex.quote(str(entry['cwd']))} && {rec['maybe']} --resume {entry['sessionId']}"
                 if rec.get("maybe") else "")
-        return (f"which account it should run on is not certain - start it yourself{line},"
-                " or on the default login: ccwho restore --open --plain")
+        return (f"which account it should run on is not certain - start it yourself{line}{plain}")
     return ""
 
 
@@ -4104,6 +4122,7 @@ def render_restore(manifest, color=True, width=None, links=False, live=None):
 
     out.append("%s%d session%s to restore%s%s\n" % (
         c["bold"], len(entries), "" if len(entries) == 1 else "s", stamp, c["reset"]))
+    any_held = False
     for i, s_ in enumerate(entries, 1):
         cmd = restore_command(s_)
         name = _text(s_.get("project")) or "?"
@@ -4141,11 +4160,14 @@ def render_restore(manifest, color=True, width=None, links=False, live=None):
             out.append("      %s%s%s\n" % (c["dim"], cmd, c["reset"]))
         elif held:
             out.append("      %s%s%s\n" % (c["dim"], held, c["reset"]))
+            any_held = True
         else:
             # kept visible rather than dropped: a session you cannot reopen from here
             # is exactly the one you would otherwise spend an hour hunting for.
             out.append("      %sno resume line (bad id or no cwd) - find it with: claude --resume%s\n"
                        % (c["dim"], c["reset"]))
+    if any_held:
+        out.append("\n%s%s%s\n" % (c["dim"], HELD_TOO, c["reset"]))
     skipped = m.get("skipped") if type(m.get("skipped")) is int else 0
     why = m.get("skippedWhy")
     if skipped and isinstance(why, dict) and why:
@@ -5003,17 +5025,24 @@ def _account_id(auth):
 
 
 class _Spent:
-    """session id -> the accounts its usage readings name; read when first asked."""
+    """session id -> the accounts its usage readings name; read when first
+    asked, and again when a reading was written."""
 
-    def __init__(self):
-        self.by = None
+    def _read(self):
+        d = os.path.join(starts_dir(), "usage")
+        key = (d, _stat_key(d))
+        if _KEPT.get("spent", (None,))[0] != key:
+            by = {}
+            for r in ccwho_usage.load_readings(d, time.time()):
+                by.setdefault(r.get("session_id"), set()).add(r["first_account"].get("id"))
+            _KEPT["spent"] = (key, by)
+        return _KEPT["spent"][1]
 
     def get(self, sid, default=()):
-        if self.by is None:
-            self.by = {}
-            for r in ccwho_usage.load_readings(os.path.join(starts_dir(), "usage"), time.time()):
-                self.by.setdefault(r.get("session_id"), set()).add(r["first_account"].get("id"))
-        return self.by.get(sid, default)
+        return self._read().get(sid, default)
+
+    def all(self):
+        return {i for ids in self._read().values() for i in ids}
 
 
 WAS_CELLS = 16              # an account's name in a mark, at most
@@ -5053,12 +5082,22 @@ def _shell_fp():
     return procs.token_fingerprint(token) if token and agent_id(os.environ) is None else ""
 
 
-def note_starts(sessions, table, commands, ptable=None, cache=None):
+def _own_tty():
+    """The terminal this ccwho runs in ("ttys012"), "" for none."""
+    for fd in (0, 1, 2):
+        try:
+            return terms.short_tty_full(os.ttyname(fd))
+        except OSError:
+            continue
+    return ""
+
+
+def note_starts(sessions, table, commands, ptable=None, cache=None, ttys=None):
     """Bring the records up to this scan (starts.scan), and say what each
     session's row shows: pid -> {"start", "start_word", "account_was",
     "account_now"}. Written only when something changed."""
-    cache = {} if cache is None else cache
-    d, recs = starts_dir(), _start_records()
+    cache, ttys = {} if cache is None else cache, ttys or {}
+    d, recs, here = starts_dir(), _start_records(), _own_tty()
     known, auths, mine, newest = cache.get("_auths", {}), {}, {}, {}
     for s in sessions:
         sid, pid = s.get("sessionId"), s.get("pid")
@@ -5075,7 +5114,8 @@ def note_starts(sessions, table, commands, ptable=None, cache=None):
             auths[(pid, began)] = auth
         mine[pid] = (sid, auth)
         p = {"pid": pid, "start": began, "auth": auth, "args": commands.get(pid, ""),
-             "terminal": not program and s.get("kind") != "background"}
+             "terminal": not program and s.get("kind") != "background",
+             "apart": bool(here and ttys.get(pid)) and terms.short_tty_full(ttys[pid]) != here}
         # one session in two processes: the one started last is the one that counts
         if sid not in newest or (newest[sid]["start"], newest[sid]["pid"]) < (began, pid):
             newest[sid] = p
@@ -5096,7 +5136,7 @@ def note_starts(sessions, table, commands, ptable=None, cache=None):
             except OSError:             # a folder it may not write: this scan still says it
                 pass
         recs = new
-    out = {}
+    out, one = {}, _one_login(recs.values())
     for pid, (sid, auth) in mine.items():
         rec = recs.get(sid)
         if rec is None:
@@ -5104,7 +5144,7 @@ def note_starts(sessions, table, commands, ptable=None, cache=None):
         off = starts.moved(rec, auth)
         was = _account_name(rec["auth"], rec) if off else ""
         now = _account_name(auth) if off else ""
-        out[pid] = {"start": rec, "start_word": rec["word"],
+        out[pid] = {"start": rec, "start_word": "" if one else rec["word"],
                     # one name for both: one account in the person's own words
                     "account_was": "" if was == now != "other account" else was,
                     "account_now": "" if now == "other account" else now}
@@ -5238,7 +5278,7 @@ def collect(cache=None, status=None, session_apps=True, samples=STACK_PER_SCAN):
              if not app.ask_only_for_sessions or (session_apps and set(panes[app.key]) & in_use)]
     titles = terms.titles_cached(cache, procs=procs_out, owners=owners, apps=asked)
     try:
-        noted = note_starts(sessions, table, commands, ptable, cache)
+        noted = note_starts(sessions, table, commands, ptable, cache, ttys)
     except Exception:           # the accounts are an extra: never the scan's failure
         noted = {}
     for s, tty in listed:

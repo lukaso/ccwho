@@ -29,13 +29,17 @@ import time
 KEEP_SECONDS = 90 * 86400       # a session not seen for this long is forgotten
 RESTART_WINDOW = 1800           # a claude this soon after a restart was not chosen by a person
 SLOW_LAUNCHER = 60              # a launcher may ask a password manager before it starts claude
-READ_AT_MOST = 16 * 1024 * 1024
+READ_AT_MOST = 4 * 1024 * 1024  # some 100,000 commands; read in under a second
+LONGEST_LINE = 4096             # a longer one is pasted text: only its start is looked at
 LOCK_SECONDS = 1.0
 
 _ID = re.compile(r"[0-9A-Za-z][0-9A-Za-z_-]{7,63}\Z")
 _WORD = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}\Z")
 _VALUE = re.compile(r"[A-Za-z0-9_.:\[\]-]{1,64}\Z")
 _FP = re.compile(r"[0-9a-f]{16}\Z")
+_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
+# no quote, no escape, and && with a space on each side: split() reads it as a shell does
+_SIMPLE = re.compile(r"[^'\"\\();<>|&]*(?:\s&&\s[^'\"\\();<>|&]*)*\Z")
 _ASSIGN = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)\Z", re.S)
 _OPTS = ("--model", "--permission-mode", "--effort")
 # what says which account a claude spends
@@ -52,6 +56,7 @@ _NOT_A_LAUNCHER = frozenset(
 _SHORT = re.compile(r"\s*(?:cd\s[^\n]*&&\s*)?[\w.-]+(?:\s+--(?:model|permission-mode|effort)[=\s]\s*\S+)*\s*\Z")
 _MAY_RUN_CLAUDE = re.compile(r"(?:^|[\s/;&|(])claude(?:\s|\Z)")
 _RESUMES = re.compile(r"\s(?:--resume|-r)[=\s]")         # ...or one that resumes
+_RESUMES_ID = re.compile(r"\s--resume[=\s]\s*([0-9A-Za-z][0-9A-Za-z_-]{7,63})(?=\s|\Z)")
 
 
 # ------------------------------------------------------------ what a line says
@@ -103,6 +108,19 @@ def _clear(words):
     return word, opts, sid, conf
 
 
+def _long_line(text):
+    """parse_line of a line with pasted text in it: shlex takes seconds to
+    read one. Never clear."""
+    word = text.split(None, 1)[0]
+    found = _RESUMES_ID.search(text)
+    sid = found.group(1) if found else ""
+    if os.path.basename(word) == "claude":
+        return {"kind": "plain", "word": "claude", "opts": [], "resume": sid, "conf": None}
+    if sid and not _program(word, _CORE_BIN):
+        return {"kind": "unclear", "word": "", "opts": [], "resume": sid, "conf": None}
+    return None
+
+
 def parse_line(text):
     """What one line of a shell says of a Claude Code session it started, or
     None: {"kind", "word", "opts", "resume", "conf"}.
@@ -112,10 +130,15 @@ def parse_line(text):
     whatever else the line holds, with no account named on it. "unclear": it
     resumes a session in a way that may reach any account. Only the word, the
     options, the id and a CLAUDE_CONFIG_DIR leave the line: never the rest."""
+    if len(text) > LONGEST_LINE:
+        return _long_line(text)
     try:
-        lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
-        lexer.commenters, lexer.whitespace_split = "", True
-        words = list(lexer)
+        if _SIMPLE.match(text):
+            words = text.split()
+        else:
+            lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+            lexer.commenters, lexer.whitespace_split = "", True
+            words = list(lexer)
     except ValueError:
         return None
     if not words:
@@ -150,7 +173,9 @@ def parse_line(text):
         # -r is an option of many programs: only --resume is a resume here
         sids = [s for s in _session_arg([w for w in part if w != "-r"]) if _ID.match(s)] or (
             sids if os.path.basename(word) == "claude" else [])
-        if sids and not _program(word, _CORE_BIN) and unclear is None:
+        # `cc --resume <id>`: an alias may have the name of a program of the Mac's
+        named_so = part[at + 1:at + 2] == ["--resume"] and word not in ("echo", "printf")
+        if sids and unclear is None and (named_so or not _program(word, _CORE_BIN)):
             unclear = {"kind": "unclear", "word": "", "opts": [], "resume": sids[0], "conf": None}
     return unclear
 
@@ -164,10 +189,12 @@ class History:
 
     def __init__(self, pairs):
         self.resumes, self.shorts, self.proven = {}, [], set()
+        read = {}                   # a history says the same thing many times
         for at, text in pairs:
-            if not (_RESUMES.search(text) or _SHORT.match(text) or _MAY_RUN_CLAUDE.search(text)):
-                continue
-            said = parse_line(text)
+            if text not in read:
+                near = _RESUMES.search(text) or _SHORT.match(text) or _MAY_RUN_CLAUDE.search(text)
+                read[text] = parse_line(text) if near else None
+            said = read[text]
             if said is None:
                 continue
             if said["resume"]:
@@ -267,6 +294,11 @@ def moved(rec, auth):
     return bool(rec) and rec["auth"] is not None and auth is not None and not _same(rec["auth"], auth)
 
 
+def accounts(recs):
+    """The accounts these records name, where one should run or does."""
+    return {_key(a) for r in recs for a in (r["auth"], r.get("on")) if a}
+
+
 def _resumed(args):
     """The session a claude process was started to resume: its id, "?" for
     another way to say one (a name, --continue), None for a new session."""
@@ -275,6 +307,12 @@ def _resumed(args):
     if got:
         return got[0] if _ID.match(got[0]) else "?"
     return "?" if "--continue" in words or "-c" in words else None
+
+
+def _typed_by_a_program(args):
+    """`claude --resume <id>` and no more: what Rex, iTerm2 and ccwho type."""
+    words = (args or "").replace("--resume=", "--resume ").split()[1:]
+    return len(words) == 2 and words[0] == "--resume" and bool(_UUID.match(words[1]))
 
 
 def _started_by(p, h, procs):
@@ -286,6 +324,8 @@ def _started_by(p, h, procs):
         if lines and start - lines[-1][0] <= SLOW_LAUNCHER:
             last = [s for at, s in lines if at == lines[-1][0]]
             return last[0] if all(s == last[0] for s in last) else None
+    if _typed_by_a_program(p["args"]):
+        return None             # a launcher that picks its session says more, or a name
     # a line that names no session: the same second, or the one before
     for back in (0, 1):
         fits = [s for s in h.at(start - back)
@@ -330,7 +370,10 @@ def _first_look(sid, p, h, words, spent, account_id, plain=False):
     and its word are not known. No such line: the account it runs on now."""
     lines = [s for _, s in h.resumes.get(sid, ()) if s["kind"] != "plain"]
     if not lines:
-        return _record(p, p["auth"], "claude" if plain else "", tied=plain) if p else None
+        # a token may have been exported by hand, in that one terminal: that
+        # plain claude had it does not say that another one will (_settled)
+        word = "claude" if plain and not p["auth"]["token_fp"] else ""
+        return _record(p, p["auth"], word, tied=plain) if p else None
     said = lines[-1]
     auth = words.get(said["word"]) if said["kind"] == "clear" else None
     if auth and ((p and _same(auth, p["auth"]))
@@ -339,12 +382,45 @@ def _first_look(sid, p, h, words, spent, account_id, plain=False):
     return _record(p, None, by="held", tied=plain, maybe=said["word"])
 
 
-def _judge(rec, p, line, twin):
+def _renewed(rec, p, shell_fp, typed):
+    """Plain claude reached one token, and now reaches another: you made the
+    token new. Not when a launcher of yours is known for it."""
+    if not rec["auth"] or _same(rec["auth"], p["auth"]):
+        return False
+    return bool(rec["auth"]["token_fp"] and p["auth"]["token_fp"]) and (
+        (typed and not rec["word"]) or (rec["word"] == "claude" and _reaches(p, shell_fp)))
+
+
+def _reaches(p, shell_fp):
+    """Does a plain claude in a new shell get this process's token? Yes when the
+    shell ccwho runs in has it too, in another terminal."""
+    return bool(shell_fp) and p.get("apart") is True and p["auth"]["token_fp"] == shell_fp
+
+
+def _settled(rec, p, shell_fp):
+    """The record with what the process that runs says of it."""
+    rec, same = dict(rec), _same(rec["auth"], p["auth"])
+    rec.pop("on", None)
+    if same:
+        rec["auth"] = p["auth"]     # a token may be used in another config dir
+    else:
+        rec["on"] = p["auth"]
+    if rec["auth"] and rec["auth"]["token_fp"] and not rec["own"]:
+        if rec["word"] == "claude" and not same:
+            rec["word"] = ""        # it did not reach that account
+        elif not rec["word"] and same and _reaches(p, shell_fp):
+            rec["word"] = "claude"
+    return rec
+
+
+def _judge(rec, p, line, twin, shell_fp=""):
     """The record after its session was seen in a new process, or with a line
     now known to have started it."""
     now = dict(rec, pid=p["pid"], start=p["start"], tied=False)
     if twin:                        # it went on in a process another session was in
         return dict(now, tied=True)
+    if _renewed(rec, p, shell_fp, line is not None and line["kind"] == "plain"):
+        return dict(now, auth=p["auth"], tied=line is not None)
     if line is None:
         return now
     conf, kind = line["conf"], line["kind"]
@@ -359,7 +435,7 @@ def _judge(rec, p, line, twin):
     if kind == "plain":
         # what ccwho types is the same bytes: it says nothing of the account -
         # but it does say that plain claude reaches the one it should be on
-        learned = not rec["word"] and _same(rec["auth"], p["auth"])
+        learned = not rec["word"] and not p["auth"]["token_fp"] and _same(rec["auth"], p["auth"])
         return dict(now, tied=True, **({"word": "claude"} if learned else {}))
     # a clear line's word; an unclear one has none
     return _record(p, p["auth"], line["word"], line["opts"], by="line", tied=True)
@@ -372,7 +448,8 @@ def scan(recs, procs, h, now=None, restarts=(), spent=None, account_id=None, she
     could not be read), "args", "terminal" (not one a program runs)}. h: the
     History, None where there is none. restarts: when the Mac, and Rex's
     server, started. spent: session id -> the accounts its usage readings name,
-    as account_id(auth) names one. shell_fp: the token this shell exports."""
+    as account_id(auth) names one. shell_fp: the token this shell exports; a
+    process with "apart" runs in another terminal than this shell."""
     now = time.time() if now is None else now
     out, later = dict(recs), {}
     twins = {(r["pid"], r["start"]): sid for sid, r in recs.items() if r["pid"]}
@@ -392,11 +469,11 @@ def scan(recs, procs, h, now=None, restarts=(), spent=None, account_id=None, she
             continue
         if h is None:
             if rec is None:
-                plain = p["auth"]["token_fp"] and p["auth"]["token_fp"] == shell_fp
-                out[sid] = _record(p, p["auth"], "claude" if plain else "")
+                out[sid] = _record(p, p["auth"])
             elif not here:
                 soon = any(up is not None and 0 <= p["start"] - up <= RESTART_WINDOW for up in restarts)
-                out[sid] = (dict(rec, pid=p["pid"], start=p["start"], tied=False)
+                out[sid] = (dict(rec, pid=p["pid"], start=p["start"], tied=False,
+                                 **({"auth": p["auth"]} if _renewed(rec, p, shell_fp, False) else {}))
                             if soon or _same(rec["auth"], p["auth"]) else _record(p, p["auth"]))
             continue
         line = _started_by(p, h, procs.values())
@@ -405,19 +482,18 @@ def scan(recs, procs, h, now=None, restarts=(), spent=None, account_id=None, she
         elif rec is None:
             out[sid] = _judge(_record(p, None), p, line, None)
         else:
-            out[sid] = _judge(rec, p, line, twin)
+            out[sid] = _judge(rec, p, line, twin, shell_fp)
             if out[sid]["by"] == "held":
                 later[sid] = out[sid]["tied"]
     if later:
         words = _word_accounts(out)
         for sid, plain in later.items():
-            p = procs[sid]
-            got = _first_look(sid, p, h, words, spent, account_id, plain)
-            fp = p["auth"]["token_fp"]
-            if fp and fp == shell_fp and got["auth"] and not got["word"]:
-                got["word"] = "claude"
-            out[sid] = got
-    for sid in procs:
+            got = _first_look(sid, procs[sid], h, words, spent, account_id, plain)
+            seen = out.get(sid, {}).get("seen")
+            out[sid] = dict(got, seen=seen) if seen else got
+    for sid, p in procs.items():
+        if sid in out and p["auth"] is not None:
+            out[sid] = _settled(out[sid], p, shell_fp)
         if sid in out and procs[sid]["auth"] is not None and now - out[sid].get("seen", 0) > 86400:
             out[sid] = dict(out[sid], seen=int(now))
     return {sid: r for sid, r in out.items()
@@ -484,11 +560,12 @@ def clean(v):
     goes into a shell line: every value is checked each time it is read."""
     if not isinstance(v, dict):
         return None
-    auth, word, opts, maybe = v.get("auth"), v.get("word", ""), v.get("opts", []), v.get("maybe", "")
-    if auth is not None and not (
-            isinstance(auth, dict) and isinstance(auth.get("token_fp"), str)
-            and (not auth["token_fp"] or _FP.match(auth["token_fp"]))
-            and isinstance(auth.get("config_dir"), str)):
+    word, opts, maybe = v.get("word", ""), v.get("opts", []), v.get("maybe", "")
+    auth, on = v.get("auth"), v.get("on")
+    if any(a is not None and not (
+            isinstance(a, dict) and isinstance(a.get("token_fp"), str)
+            and (not a["token_fp"] or _FP.match(a["token_fp"]))
+            and isinstance(a.get("config_dir"), str)) for a in (auth, on)):
         return None
     if any(not isinstance(w, str) or (w and not _WORD.match(w)) for w in (word, maybe)):
         return None
@@ -506,6 +583,8 @@ def clean(v):
            "word": word, "opts": list(opts), "own": flags[0],
            "by": v["by"] if isinstance(v.get("by"), str) else "seen",
            "pid": numbers[0], "start": numbers[1], "tied": flags[1]}
+    if on:
+        out["on"] = {"token_fp": on["token_fp"], "config_dir": on["config_dir"]}
     if "maybe" in v:
         out["maybe"] = maybe
     if "seen" in v:
@@ -605,7 +684,8 @@ def _wordless(rec):
 
 def turn(d, on):
     """The history read again, or never more: then what it taught goes, here
-    and in every save. The accounts stay. False when it could not be done."""
+    and in every save. The accounts stay, and what was not certain stays so:
+    it is held, as before. False when it could not be done."""
     if on:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(_off_path(d))
@@ -615,7 +695,7 @@ def turn(d, on):
             return False
         with open(_off_path(d), "w"):
             pass
-        write(d, {sid: _wordless(r) for sid, r in load(d).items() if r["auth"] is not None})
+        write(d, {sid: _wordless(r) for sid, r in load(d).items()})
         for name in _saves(d):
             p = os.path.join(d, "restore", name)
             man = read_json(p)
@@ -624,7 +704,7 @@ def turn(d, on):
             for e in rows if isinstance(rows, list) else ():
                 if isinstance(e, dict) and "start" in e:
                     rec = clean(e["start"])
-                    e["start"] = _wordless(rec) if rec and rec["auth"] is not None else None
+                    e["start"] = _wordless(rec) if rec else None
                     held_any = True
             if held_any:
                 _put(p, man)

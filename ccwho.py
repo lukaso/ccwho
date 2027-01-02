@@ -4042,7 +4042,7 @@ def starts_facts():
     try:
         starts, d = engine.starts, engine.starts_dir()
         recs = starts.load(d).values()
-        seen = {json.dumps(r["auth"], sort_keys=True) for r in recs if r["auth"]}
+        seen = starts.accounts(recs)
         path = None if starts.is_off(d) else engine.history_path()
         state = ("off" if starts.is_off(d) else "none" if not path or not os.path.isfile(path) else
                  "ok" if engine._start_history() is not None else "no-times")
@@ -4842,6 +4842,8 @@ def restore(argv):
                       f" ccwho open {_one_line(e_.get('sessionId', ''))}")
             else:
                 print(f"held: {_named(e_)} - {_one_line(why)}")
+        if len(ran) < len(away):
+            print(engine.HELD_TOO)
         if away and ok and not ready:
             print(f"nothing to reopen in a window: {len(away)} ran in Claude Desktop"
                   " or a program." if len(ran) == len(away) else
@@ -4942,6 +4944,8 @@ def restore(argv):
                       f" ccwho open {_one_line(e_.get('sessionId', ''))}")
             for e_, why in on_hold:
                 print(f"held: {_named(e_)} - {_one_line(why)}")
+            if on_hold:
+                print(engine.HELD_TOO)
             for e_, why in gone:
                 print(f"ccwho restore: not reopening {_named(e_)}"
                       f" - {_one_line(why)}", file=sys.stderr)
@@ -5153,7 +5157,9 @@ def keep(argv):
               file=sys.stderr)
         return 4 if hole else 1
     who = engine.brief.short_id(row.get("sessionId", ""))
-    if not row.get("account_was"):
+    rec = row.get("start")
+    unsure = engine.starts.why_held(rec) == "account" and engine.held_note(row)
+    if not row.get("account_was") and not unsure:
         print(f"{who} runs on the account it should - nothing to keep")
         return 0
     why = engine.keep_account(row)
@@ -5161,7 +5167,9 @@ def keep(argv):
         print(f"ccwho keep: {why}", file=sys.stderr)
         return 1
     print(f"{who} stays on {row.get('account_now') or 'the account it runs on'}"
-          f" (was {row['account_was']})")
+          + (f" (was {row['account_was']})" if row.get("account_was") else ""))
+    if note := engine.held_note(row):
+        print(f"a restore holds it: {note}")
     return 0
 
 

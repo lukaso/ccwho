@@ -834,15 +834,17 @@ word does, and never prints or keeps what it sets.
 - zsh keeps the times with `setopt EXTENDED_HISTORY INC_APPEND_HISTORY` in `~/.zshrc`.
   bash keeps none that ccwho can use. `ccwho doctor` says what it reads, and how many
   words it has, when you have two accounts or more.
-- **Held.** When a session ran on another account and ccwho does not know the word, or
+- **Held.** When a session ran on a token account and ccwho does not know the word, or
   the word starts a session by itself, ccwho does not open it. `restore` names it and
   says why; you start it. `restore --open --plain` opens those too, with plain `claude`.
+  A token that your start file exports is no reason to hold one: ccwho knows that plain
+  `claude` reaches it once you run ccwho in another terminal that has the same token.
 - **On another account than before.** A session that something else resumed on the wrong
   account says so in the list, in amber: `home, was work`. Its detail (→) gives the line
   that puts it back, and `keep`: a click, or `ccwho keep <session>`, when the move was
   yours. Resume it with another word yourself, and ccwho takes that as your choice.
 
-With one account, none of this shows.
+With one login and no token, none of this shows: every line is `claude --resume`.
 
 **Back where it was.** A save records the iTerm2 pane each session is in, and that
 tab's title. When iTerm2 restores its windows after a restart, it gives each pane
@@ -1085,8 +1087,8 @@ The keys of every record:
   `{"account": {"code": "...", "fix": "..."}}`; `{}` when none of them is. The codes are
   below.
 
-A running Claude Code session in `ls --json` also has `start_word`, the word of your own
-that resumes it (`""`: not known), and `account_was` and `account_now`, both `""` unless it
+A running Claude Code session in `ls --json` also has `start_word`, the word that
+started it (`""`: not known), and `account_was` and `account_now`, both `""` unless it
 runs on another account than it did
 ([restore](#ccwho-save--restore---a-reboot-stops-being-a-one-way-door)).
 

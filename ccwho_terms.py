@@ -1358,8 +1358,36 @@ class Rex(App):
             tabs = [(sid, block) for block, sid in self._terminals(end).items()]
             said = [rec for each in self._of_each("program_resume_records", tabs, end)
                     for rec in (each or {}).get("records") or [] if rec.get("program") == "claude"]
-            return any(rec.get("untrusted_reason") != "no_rule" for rec in said) if said else None
+            return any(rec.get("trusted") is True for rec in said) if said else None
         return self._within(deadline, look)[0]
+
+    def config_says(self, path=None, deadline=5.0):
+        """What Rex makes of its config file - or of `path`, read in its place: its
+        own `config check`, which changes nothing and needs no server. None: not told."""
+        # REX_CONFIG names that file; the rest would name a pane or a server
+        env = {k: v for k, v in os.environ.items() if not k.startswith("REX_") or k == "REX_CONFIG"}
+
+        def ask(end):       # exit 1 is an error in the file, told all the same
+            said = json.loads(self._run([REX_CLI, "--autostart=false", "config", "check", "--json",
+                                         *([path] if path else [])], end, env=env).stdout)
+            return said if isinstance(said["path"], str) else None
+        return self._within(deadline, ask)[0]
+
+    def reload_config(self, deadline=10.0):
+        """Its server reads its config file again: "", "down" when none runs - it reads
+        the file when it starts - or what went wrong."""
+        def ask(end):
+            try:
+                said = self._call(end, "server.config_reload")
+            except _RexSaid as ex:
+                if ex.down:
+                    return "down"
+                raise
+            # it did what it was asked, and says here that the file was no good
+            return ("the file it reads has an error" if any(
+                d.get("severity") == "error" for d in said.get("diagnostics") or []) else "")
+        said, trouble = self._within(deadline, ask)
+        return trouble or said
 
     def _front(self, end):
         opened = self._run(["open", "-b", self.bundle_id], end)

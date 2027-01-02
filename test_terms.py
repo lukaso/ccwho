@@ -1010,7 +1010,7 @@ class TestRexPanesByTerminal(unittest.TestCase):
         other = {"program": "pi", "trusted": True, "rule": "pi"}
         for records, says in (({"block:b": [on]}, True), ({"block:b": [off]}, False), ({}, None),
                               ({"block:b": [other]}, None), ({"block:a": [off], "block:b": [on]}, True),
-                              ({"block:b": [flag]}, True), ({"block:b": [other, off]}, False)):
+                              ({"block:b": [flag]}, False), ({"block:b": [other, off]}, False)):
             with self.subTest(records):
                 self.rex(records=records)
                 self.assertIs(terms.REX.resumes_claude(), says)

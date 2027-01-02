@@ -8106,6 +8106,21 @@ class TestSetupOffersTheSkills(SetupHarness):
         self.assertEqual(seen, [(["/h/.claude"], {"yes": True, "changed": []})])
 
 
+class TestSetupAndRexsOwnResume(SetupHarness):
+    def test_setup_offers_it_and_is_told_of_the_file(self):
+        seen = []
+        with mock.patch.object(runner, "rex_setup", side_effect=lambda **k: seen.append(k["yes"]) or
+                               k["changed"].append("init.lua") or 0):
+            _, out = self.run_setup(["--yes", "--no-hotkey", "--no-list"])
+        self.assertEqual(seen, [True])
+        self.assertNotIn("nothing to do", out)
+
+    def test_a_setup_for_another_home_leaves_the_real_config_alone(self):
+        with mock.patch.object(runner.engine.terms, "REX_CLI", __file__), \
+                mock.patch.object(runner, "rex_used", side_effect=AssertionError("looked at the real one")):
+            self.run_setup(["--yes", "--no-hotkey", "--no-list"])
+
+
 class TestSetupOffersUsage(SetupHarness):
     def call(self, argv):
         seen = []

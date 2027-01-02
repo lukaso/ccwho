@@ -49,6 +49,8 @@ def pin_ccwho_dir(runner):
         runner.rex_windows_back = none_to_open
     # and what the list notes of Rex's windows (ccwho_terms.tabs_path)
     its = getattr(eng, "terms", None)
+    if hasattr(its, "REX_CLI"):
+        its.REX_CLI = "/nowhere/rex"
     real_tabs = getattr(its, "tabs_path", None)
     if real_tabs is not None:
         its.tabs_path = lambda: os.path.join(runner.ccwho_dir(), "rex-tabs.json")
@@ -248,6 +250,7 @@ def fresh_terms(engine):
     starts and when it ends, and keeps no ccwho_terms object across tests."""
     import sys
     fresh = engine._load_beside(sys.modules["ccwho_terms"])
+    fresh.REX_CLI = "/nowhere/rex"      # no test asks the Rex you work in, or writes its config
     sys.modules["ccwho_terms"] = fresh
     engine.terms = fresh
     return fresh

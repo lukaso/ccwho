@@ -133,18 +133,26 @@ it was in, in the same tab and split. Only into a pane with a shell at its promp
 only when one saved session names it. Any other session gets a new tab. ccwho never types
 a line a second time: when Rex does not answer, the line may have been typed, and it says so.
 
-**Turn Rex's own resume off if you use more than one account.** Rex resumes Claude Code by
-itself, with plain `claude`: a session of another account then runs on the wrong one
-("On the account it was on", below). Add this to `~/.config/rex/init.lua`, and run `rex config reload`:
+**If you use account tokens, let ccwho start the sessions.** Rex resumes Claude Code by
+itself, with plain `claude`. It keeps the session's `CLAUDE_CONFIG_DIR`, but not a
+`CLAUDE_CODE_OAUTH_TOKEN`: a session on a token's account then runs on the wrong one
+("On the account it was on", below). `ccwho setup` offers to stop that when you use Rex and
+a session ran on a token. It says when it does not know how some were started: ccwho will hold
+those. It shows the change, asks, and adds one line at the end of Rex's
+config file (`~/.config/rex/init.lua`, or where your `REX_CONFIG` or `XDG_CONFIG_HOME` says):
 
 ```lua
 rex.set("resume.trust.claude", false)
 ```
 
-Each pane then comes back as a shell in its folder, and `ccwho restore --open` starts the
-sessions, each with its own command. While a session runs in Rex, `ccwho doctor` says
-which of the two you have. ccwho never writes that file. With Rex's resume on, `restore --open` opens what Rex did not
-bring back.
+It is for Claude Code only. Rex still starts the other programs it can resume (Codex, Pi, a
+program with a rule of yours). Each Claude Code pane comes back as a shell in its folder,
+and `ccwho restore --open` starts the sessions, each with its own command. Rex checks the new
+file before it replaces the old one, and the old one is kept beside it. ccwho leaves a config
+with an error, or with a rule for Claude Code that you made or changed, as it is. To undo it,
+remove the line and run `rex config reload`. Where plain `claude` is right for every session,
+nothing is changed. When that is so no more, the list and `ccwho doctor` say it. With Rex's
+resume on, `restore --open` opens what Rex did not bring back.
 
 Until Rex resumes a session, nothing shows that it will, and a session resumed twice has
 two processes on it. So ccwho reopens no session for 60 seconds after Rex's server starts,

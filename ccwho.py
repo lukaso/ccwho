@@ -851,6 +851,7 @@ def setup_cmd(argv):
                 changed=wrote)
     # and the two skills that make a session use the directory
     skills_setup(roots, yes=yes, changed=wrote)
+    rex_setup(yes=yes, changed=wrote)
 
     # Said, never done: quitting iTerm2 ends every session running in it, which
     # is the user's call and nobody else's.
@@ -1461,7 +1462,7 @@ DOCTOR_TTL = 300.0
 # integration it would be the line for good, over every fault after it.
 # `ccwho doctor` still names it.
 # Nor a history without times: the accounts are still checked without it.
-LIST_LEAVES_OUT = ("iTerm2 status hook", "start words", "Rex resume")
+LIST_LEAVES_OUT = ("iTerm2 status hook", "start words")
 
 
 def doctor_banner_cached(state, now=None):
@@ -4058,10 +4059,154 @@ def usage_facts(now=None, readings=None):
             "skill_roots": [{"root": d, "states": skill_states(d)} for d in dirs if d in yes]}
 
 
+def rex_used():
+    """Does this person work in Rex? The list noted a window of it, or ccwho runs in it."""
+    return os.path.exists(engine.terms.tabs_path()) or os.environ.get("TERM_PROGRAM") == "rex"
+
+
+def rex_kept_path():
+    return os.path.join(ccwho_dir(), "rex-resume-kept")
+
+
+def rex_resumes(ask_rex=False):
+    """Does Rex start Claude Code again itself after a restart: setup.rex_resume_state,
+    "kept" when it does by your choice, "reload" when its server has not read that it
+    must not. None: no Rex, not used, of no matter here, or not told. `ask_rex`: its server too, which
+    takes longer than its config file."""
+    rex = engine.terms.REX
+    if not os.path.isfile(engine.terms.REX_CLI) or not engine.plain_loses_account()[0]:
+        return None
+    live = rex.resumes_claude() if ask_rex else None
+    if live is None and not rex_used():
+        return None
+    state = setup.rex_resume_state(rex.config_says())
+    if state in ("broken", "unknown"):
+        state = {True: "on", False: "off"}.get(live)
+    elif state == "off" and live:
+        state = "reload"
+    return "kept" if state == "on" and os.path.exists(rex_kept_path()) else state
+
+
+REX_WHY = ("After a restart Rex starts every Claude Code session with plain `claude`,"
+           " without the account token it had.")
+
+
+def rex_setup(yes=False, ask=None, changed=None):
+    """Turn Rex's own resume of Claude Code off, for a person who works in Rex and has a
+    session on an account's token: shown and asked for, as the statusLine. Where ccwho
+    cannot tell (engine.plain_loses_account) it only asks: --yes is no guess. Rex itself reads the new file first, beside the real one: one it cannot read is never put in
+    place. A no is kept for --yes and doctor. `changed`, a list, is told of a file
+    written. The exit code."""
+    changed = [] if changed is None else changed
+    ask = ask or _ask_tty
+    rex, label = engine.terms.REX, f"{'Rex resume':<20}"
+    # a test's home is no home of Rex's: its tool would name the real file
+    if os.environ.get(TEST_HOME_VAR) or not os.path.isfile(engine.terms.REX_CLI):
+        return 0
+    live = rex.resumes_claude()
+    if live is None and not rex_used():
+        print(f"ok   {label} not used: no session seen in Rex yet")
+        return 0
+    said = rex.config_says()
+    state = setup.rex_resume_state(said)
+    by_hand = f"     To do it by hand, add this to Rex's config: {setup.REX_LINE}"
+    if state == "off":
+        print(f"note {label} the config says off, but Rex's server still starts Claude Code: run"
+              " rex config reload. If that does not help, it reads another config file" if live else
+              f"ok   {label} off: ccwho starts the sessions after a restart")
+        return 0
+    if not any(engine.plain_loses_account()):       # a new machine: look at those that run now
+        with contextlib.suppress(Exception):
+            scan(cache={}, session_apps=False, samples=0)
+    sure, unsure = engine.plain_loses_account()
+    if not (sure or unsure):
+        print(f"ok   {label} left to Rex: plain claude reaches the account of every session it knows."
+              " The list says when that changes")
+        return 0
+    if yes and not sure:
+        print(f"note {label} left to Rex: ccwho does not know how {unsure} session(s) were started."
+              " ccwho setup without --yes asks")
+        return 0
+    if state != "on":
+        print(f"note {label} " + {
+            "own": "left alone: your own rule in Rex's config starts Claude Code",
+            "broken": "not changed: Rex's config has an error - see `rex config check`, then run ccwho setup again",
+            }.get(state, "not changed: Rex did not say what is in its config"))
+        print(by_hand)
+        return 0
+    path = said["path"]
+    before, problem = read_settings(path)
+    if problem:
+        print(f"note {label} {path} {problem}\n{by_hand}")
+        return 0
+    if yes and os.path.exists(rex_kept_path()):
+        print(f"ok   {label} on (your choice) - ccwho setup without --yes asks again")
+        return 0
+    new = setup.add_rex_resume(before)
+    print(f"todo {label} stop Rex from starting Claude Code, and nothing else:")
+    print(setup.settings_diff(before, new, path), end="")
+    if not yes:
+        reply = ask(f"{REX_WHY}" + (
+            f" ccwho does not know the start command of {unsure} session(s): it will hold those, and say how"
+            " to start them." if unsure else "")
+            + " Let ccwho start them instead, each with its own command? [y/N] ")
+        if reply is None:
+            print("  not asked (no terminal) - run ccwho setup in a terminal to add it")
+            return 0
+        if not _said_yes(reply):
+            try:
+                os.makedirs(ccwho_dir(), exist_ok=True)
+                write_atomic(rex_kept_path(), "")
+            except OSError as ex:
+                print(f"  not added - and that could not be kept ({ex.strerror}): ccwho setup asks again")
+                return 1
+            print("  on (your choice) - ccwho setup asks again")
+            return 0
+    with contextlib.suppress(OSError):
+        os.unlink(rex_kept_path())
+    why = _rex_reads(path, new)
+    if why:
+        print(f"  {path}: not written - {why}\n{by_hand}, where it fits. Then run: rex config reload")
+        return 1
+    if guarded_write(path, before, new, same=str.__eq__):
+        return 1
+    changed.append(path)
+    trouble = rex.reload_config()
+    if trouble == "down":
+        print("  Rex reads it when it starts")
+        return 0
+    if trouble:
+        print(f"  Rex did not read it ({trouble}) - run: rex config reload")
+        return 1
+    if rex.resumes_claude():
+        print(f"  wrote {path}, but Rex's server reads another config file: it still starts Claude Code.\n{by_hand}")
+        return 1
+    print("  after a restart: ccwho restore --open, or o in the list")
+    return 0
+
+
+def _rex_reads(path, text):
+    """Would this text at `path` do what it is for? "", or why not. Rex reads it from a
+    file beside that one, where it finds the files that one requires."""
+    trial = ""
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd, trial = tempfile.mkstemp(prefix=".ccwho-", suffix=".lua", dir=os.path.dirname(path))
+        os.close(fd)
+        with open(trial, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return ("" if setup.rex_resume_state(engine.terms.REX.config_says(trial)) == "off"
+                else "Rex could not use it with that at its end")
+    except OSError as ex:
+        return f"cannot write in its folder ({ex.strerror or type(ex).__name__})"
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(trial)
+
+
 def starts_facts(ask_rex=False):
     """What doctor says about the start words: the accounts seen, the history
-    ccwho reads, and the words it has. Never raises. `ask_rex`: whether Rex
-    starts Claude Code again itself - doctor alone asks, not the list."""
+    ccwho reads, and the words it has. Never raises. `ask_rex`: rex_resumes."""
     try:
         starts, d = engine.starts, engine.starts_dir()
         recs = starts.load(d).values()
@@ -4073,8 +4218,7 @@ def starts_facts(ask_rex=False):
         return {"accounts": accounts, "state": state,
                 "path": engine._tilde(path) if path else "",
                 "words": len({r["word"] for r in recs} - {"", "claude"}),
-                "rex_resumes": engine.terms.REX.resumes_claude()
-                if ask_rex and accounts > 1 and os.path.isfile(engine.terms.REX_CLI) else None}
+                "rex_resumes": rex_resumes(ask_rex)}
     except Exception:             # noqa: BLE001 - a doctor that dies is no use
         return None
 
@@ -4087,7 +4231,7 @@ def _text_or_none(path):
     """A file's text, or None when there is no file - unlike read_text, an
     empty settings.json and a missing one are different answers here."""
     try:
-        with open(path, encoding="utf-8") as fh:
+        with open(path, encoding="utf-8", newline="") as fh:      # its line ends as they are
             return fh.read()
     except FileNotFoundError:
         return None
@@ -4153,7 +4297,11 @@ def _said_yes(reply):
     return (reply or "").strip().lower() in ("y", "yes")
 
 
-def guarded_write(path, before, new):
+def _same_json(a, b):
+    return json.loads(a) == json.loads(b)
+
+
+def guarded_write(path, before, new, same=_same_json):
     """Replace a settings file we read as `before` with `new`, or say why not.
 
     The file is read again first: another tool may have written it while we
@@ -4177,8 +4325,8 @@ def guarded_write(path, before, new):
             _backup(path, before, mode)
         os.makedirs(os.path.dirname(target), exist_ok=True)
         write_atomic(target, new, mode=mode)
-        with open(target, encoding="utf-8") as fh:
-            ok = json.load(fh) == json.loads(new)
+        with open(target, encoding="utf-8", newline="") as fh:
+            ok = same(fh.read(), new)
     except (OSError, ValueError) as ex:
         print(f"  {path}: could not write it ({ex})")
         return 1

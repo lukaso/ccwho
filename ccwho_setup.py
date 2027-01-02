@@ -170,8 +170,10 @@ def starts_checks(f):
     """The shell history that says which word of yours started a session: a row
     only for a person with two accounts or more. None of it is a fault of
     ccwho's but a zsh that keeps no times - one line puts that right."""
-    if not f or f.get("accounts", 0) < 2:
+    if not f:
         return []
+    if f.get("accounts", 0) < 2:
+        return rex_checks(f.get("rex_resumes"))
     path, state = f.get("path"), f.get("state")
     if state == "off":
         said, ok = "off: the shell history is not read - `ccwho setup --history` turns it on", True
@@ -186,15 +188,67 @@ def starts_checks(f):
         said, ok = (f"none learned from {path} yet - zsh must write a line as you type it:"
                     " setopt INC_APPEND_HISTORY (INC_APPEND_HISTORY_TIME writes it too late)"), True
     out = [_check("start words", ok, said, "add to ~/.zshrc: setopt EXTENDED_HISTORY INC_APPEND_HISTORY")]
-    rex = f.get("rex_resumes")
-    if rex is not None:
-        out.append(_check(
-            "Rex resume", not rex,
-            "after a restart Rex starts each session with plain claude, on that account" if rex else
-            "off: after a restart ccwho starts each session in its pane - ccwho restore --open",
-            'add to ~/.config/rex/init.lua: rex.set("resume.trust.claude", false) - then: rex config reload.'
-            " After a restart, ccwho restore --open starts each with its own command"))
-    return out
+    return out + rex_checks(f.get("rex_resumes"))
+
+
+def rex_checks(rex):
+    """Who starts the sessions after a restart of Rex (ccwho.rex_resumes): no row where
+    that is of no matter."""
+    if not rex:
+        return []
+    return [_check(
+        "Rex resume", rex in ("off", "own", "kept"),
+        {"off": "off: after a restart ccwho starts each session in its pane - ccwho restore --open",
+         "own": "on, by your own rule in Rex's config",
+         "kept": "on (your choice): after a restart Rex starts each session with plain claude",
+         "reload": "Rex's server has not read that it must not start Claude Code again"}.get(
+             rex, "after a restart Rex starts each session with plain claude, without its account's token"),
+        "rex config reload - if that does not help, the server reads another config file:"
+        f" add {REX_LINE} there" if rex == "reload" else
+        "ccwho setup - it adds one line to Rex's config, for Claude Code only")]
+
+
+# ------------------------------------------------- Rex's own resume
+# After a restart Rex starts Claude Code again with plain `claude`: in its config dir, but
+# without an account's token. ccwho starts each session with its own command, so setup
+# takes Rex's rule for Claude Code away - and that one only: what else Rex starts again
+# (Codex, Pi, a program of a rule of yours) stays its own. Measured with real restarts
+# of a server, Rex 1.0.1, 2027-01-02.
+REX_LINE = 'rex.set("resume.trust.claude", false)'
+
+REX_RESUME = f"""\
+-- Added by `ccwho setup`. After a restart ccwho starts each Claude Code session in its
+-- pane, with the command you started it with (`ccwho restore --open`). Rex would start
+-- them all with plain `claude`. Other programs are not affected. To undo: remove this.
+{REX_LINE}
+"""
+
+
+def rex_resume_state(said):
+    """What Rex's config comes to (terms.Rex.config_says): will Rex start Claude Code
+    again? "on", "off", "own" (by a rule of the user's, or Rex's with a change of theirs),
+    "broken" (an error in the file: Rex goes on with what it read before), or "unknown"."""
+    def claude(rule):
+        first = (rule.get("command") or [""])[0]
+        return any(isinstance(w, str) and os.path.basename(w) == "claude"
+                   for w in (first if isinstance(first, list) else [first]))
+    try:
+        if said.get("settings_incomplete") or any(d.get("severity") == "error"
+                                                  for d in said.get("diagnostics") or []):
+            return "broken"
+        ours = [r for r in said["resume_rules"] if claude(r["rule"])]
+        return ("off" if not ours else
+                "on" if all(r.get("built_in") and not r.get("changes") for r in ours) else "own")
+    except (AttributeError, LookupError, TypeError):
+        return "unknown"
+
+
+def add_rex_resume(text):
+    """The config file with Rex's rule for Claude Code taken away. Last: of two
+    settings Rex takes the later."""
+    before = text or ""
+    gap = "" if not before else "\n" if before.endswith("\n") else "\n\n"
+    return before + gap + REX_RESUME
 
 
 def usage_checks(roots, newest_age=None):

@@ -3828,6 +3828,22 @@ def _only_account(recs, entry=None):
     return "login" if not tokens else "token" if len(tokens) == 1 else ""
 
 
+def plain_loses_account():
+    """(the sessions ccwho has seen that run on a token only their launcher brings - it
+    starts them right, and plain `claude` does not - and those it cannot tell of: their
+    start is not known, or is their launcher's own affair)."""
+    sure = unsure = 0
+    for r in starts.load(starts_dir()).values():
+        token = r["auth"] and r["auth"]["token_fp"]
+        if token and r["word"] == "claude":         # it is in every shell
+            continue
+        if token and r["word"] and not r["own"]:
+            sure += 1
+        elif token or (r["auth"] is None and r.get("maybe") not in (None, "", "claude")):
+            unsure += 1
+    return sure, unsure
+
+
 def restore_command(entry):
     """The shell line that reopens one session, or None: it cannot be built, or
     the session is held (held_note).

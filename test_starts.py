@@ -1450,41 +1450,44 @@ class TestARestoreUsesTheWords(Commands):
         self.assertNotIn("--plain", self.run_("restore")[1])
 
 
-class TestDoctorAsksWhatRexStarts(Commands):
-    """Rex starts each session again with plain `claude`: wrong for a session of
-    another word. Doctor says so, and the one line that stops it."""
+class TestWhoLosesAnAccountToPlainClaude(World):
+    """Rex keeps a session's config dir, and loses its token (measured with a real
+    restart, 2027-01-02). (sessions ccwho can start right and plain claude cannot,
+    sessions it cannot tell of)."""
 
-    LINE = 'rex.set("resume.trust.claude", false)'
+    def says(self, *ps):
+        self.note(*ps, cache={})
+        return engine.plain_loses_account()
 
-    def rows(self, resumes, accounts=2, words=1):
-        facts = {"accounts": accounts, "words": words, "state": "ok", "path": "~/.h", "rex_resumes": resumes}
-        return [c for c in self.runner.setup.doctor_checks({"starts": facts}) if c["name"] == "Rex resume"]
+    def test_logins_lose_nothing(self):
+        other = {"token_fp": "", "config_dir": os.path.join(self.d, "other")}
+        self.put("usage-names.json", {"login:x": "home", "login:y": "old"})     # one login, named twice
+        self.assertEqual(self.says(), (0, 0))
+        self.assertEqual(self.says((A, 100, 0, HOME, "claude")), (0, 0))
+        self.assertEqual(self.says((A, 100, 0, HOME, "claude"), (B, 101, 0, other, "claude")), (0, 0))
 
-    def test_the_row(self):
-        on, = self.rows(True)
-        self.assertFalse(on["ok"])
-        self.assertIn(self.LINE, on["fix"])
-        self.assertIn("rex config reload", on["fix"])
-        off, = self.rows(False)
-        self.assertTrue(off["ok"])
-        self.assertEqual(self.rows(None), [])                   # no session in Rex, or not told
-        self.assertEqual(self.rows(True, accounts=1), [])       # one account: plain claude is right
+    def test_a_launcher_with_a_token(self):
+        self.typed((0, f"workclaude --resume {B}"))
+        self.assertEqual(self.says((A, 100, 0, HOME, "claude"), (B, 101, 0, WORK, f"claude --resume {B}")), (1, 0))
+        # moved to the login since: it still belongs on the token
+        self.assertEqual(self.says((B, 201, 9000, HOME, f"claude --resume {B}")), (1, 0))
 
-    def test_only_doctor_asks_rex(self):
-        asked = []
-        rex = engine.terms.REX
-        self.enterContext(mock.patch.object(engine.starts, "accounts", return_value=[1, 2]))
-        for resumes in (True, None):
-            with mock.patch.object(rex, "resumes_claude", lambda *a: asked.append(1) or resumes), \
-                    mock.patch.object(engine.terms, "REX_CLI", __file__):
-                self.assertIs(self.runner.starts_facts(ask_rex=True)["rex_resumes"], resumes)
-                n = len(asked)
-                self.assertIsNone(self.runner.starts_facts()["rex_resumes"])        # the list's banner
-                self.assertEqual(len(asked), n)
-                with mock.patch.object(engine.starts, "accounts", return_value=[1]), \
-                        mock.patch.object(self.runner, "read_names", return_value={}):
-                    self.assertIsNone(self.runner.starts_facts(ask_rex=True)["rex_resumes"])
-                self.assertEqual(len(asked), n)                 # one account: no use for the answer
+    def test_a_token_whose_start_is_not_known(self):
+        self.assertEqual(self.says((A, 100, 0, HOME, "claude"), (B, 101, 0, WORK, "claude")), (0, 1))
+
+    def test_what_the_record_says(self):
+        rec = {"auth": WORK, "word": "", "opts": [], "own": False, "by": "seen", "pid": 1, "start": T,
+               "tied": False, "seen": time.time()}
+        for change, want in (({}, (0, 1)),
+                             ({"word": "claude"}, (0, 0)),              # the token is in every shell
+                             ({"word": "workclaude"}, (1, 0)),
+                             ({"word": "workclaude", "own": True}, (0, 1)),     # it picks its own session
+                             ({"auth": None, "on": HOME, "maybe": "workclaude"}, (0, 1)),   # a new user's, after a restart
+                             ({"auth": None, "on": HOME}, (0, 0)),
+                             ({"auth": None, "on": HOME, "maybe": "claude"}, (0, 0)),
+                             ({"auth": HOME, "on": WORK, "maybe": "workclaude"}, (0, 0))):
+            starts.write(self.d, {A: dict(rec, **change)})
+            self.assertEqual(engine.plain_loses_account(), want, change)
 
 
 class TestTheKeepCommand(Commands):

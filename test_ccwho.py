@@ -6172,9 +6172,10 @@ class TestCollectCarriesTheCodexThreads(MachinelessCollect):
         return self.collect([thread], cache)[1]["codex_threads"][0]
 
     def test_the_terminal_that_shows_one_is_on_it(self):
-        t = self.scan(f"/opt/bin/codex resume {self.T['thread']}")
+        t = self.scan(f"/opt/bin/codex -m gpt-9 resume {self.T['thread']}")
         self.assertEqual((t.get("tty"), t.get("terminal"), t.get("windowed")),
                          ("ttys050", "terminal", True))
+        self.assertEqual((t["tui_pid"], t["opts"], t["unsure"]), (402, ["-m", "gpt-9"], False))
 
     def test_and_the_only_codex_in_its_folder_shows_it(self):
         t = self.scan("/opt/bin/codex", lsof="p402\nfcwd\nn/x\n")
@@ -6202,6 +6203,7 @@ class TestCollectCarriesTheCodexThreads(MachinelessCollect):
         ccwho.codex_ttys = boom
         t = self.scan("/opt/bin/codex")
         self.assertEqual((t["thread"], t["tty"], t["windowed"]), (self.T["thread"], "", None))
+        self.assertTrue(t["unsure"])            # so it is not started again
 
     def test_a_terminal_no_app_shows_is_no_window(self):
         t = self.scan(f"/opt/bin/codex resume {self.T['thread']}", tty="ttys099")

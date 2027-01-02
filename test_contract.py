@@ -79,6 +79,8 @@ MANIFEST_SESSION_KEYS = {
 }
 
 MANIFEST_TOP_KEYS = {
+    "codex",              # added 2027-01-02: the Codex threads, in a list of their own: an
+                          # older ccwho reads `sessions`, and would start each as Claude
     "version", "savedAt", "count", "skipped", "skippedWhy", "sessions",
     "boot",               # added 2026-10-01: the boot it was saved in; a save that
                           # could not ask iTerm2 copies panes only from a save of

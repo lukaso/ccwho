@@ -1,6 +1,6 @@
 """`ccwho setup` and Rex's own resume: after a restart Rex starts Claude Code with
 plain `claude`, without the account token it had. Setup turns that off in Rex's
-config file, for Claude Code alone. No test here runs Rex or reads its real
+config file, for Claude Code and Codex alone. No test here runs Rex or reads its real
 file: FakeRex answers as `rex config check --json` did (Rex 1.0.1, 2027-01-02)."""
 import contextlib
 import glob
@@ -29,6 +29,7 @@ def tearDownModule():
 
 
 LINE = 'rex.set("resume.trust.claude", false)'
+CODEX = 'rex.set("resume.trust.codex", false)'
 SHIPPED = ("claude", "codex", "copilot", "crush", "gemini", "opencode", "pi", "vibe")
 
 
@@ -78,16 +79,21 @@ class TestWhatTheConfigSays(unittest.TestCase):
         for odd in (None, {}, {"resume_rules": 5}, {"resume_rules": [5, {"rule": 5}]}, []):
             self.assertEqual(setup.rex_resume_state(odd), "unknown", odd)
 
+    def test_the_states_of_codex(self):
+        for text, want in ((None, "on"), (LINE, "on"), (CODEX, "off"), ('rex.set("resume.trust.codex.dir", "~/code")', "own")):
+            self.assertEqual(setup.rex_resume_state(check_says(text, "/c/init.lua"), "codex"), want, text)
+
     def test_the_line_goes_last_and_changes_nothing_else(self):
         for text in (None, "", "-- mine", "-- mine\n", "x = 1", "x = 1\n"):
             new = setup.add_rex_resume(text)
             self.assertTrue(new.startswith((text or "").rstrip("\n")))
-            self.assertEqual(new.splitlines()[-1], LINE)
+            self.assertEqual(new.splitlines()[-2:], [LINE, CODEX])
             self.assertTrue(new.endswith("\n"))
             said = check_says(new, "/x/init.lua")
-            self.assertEqual({r["name"] for r in said["resume_rules"]}, set(SHIPPED) - {"claude"})  # all others stay
+            self.assertEqual({r["name"] for r in said["resume_rules"]}, set(SHIPPED) - {"claude", "codex"})  # all others stay
             code = [x for x in new.splitlines() if x and not x.startswith("--")]
-            self.assertEqual(code, ["x = 1"] * ("x" in (text or "")) + [LINE])
+            self.assertEqual(code, ["x = 1"] * ("x" in (text or "")) + [LINE, CODEX])
+            self.assertNotIn(LINE, setup.add_rex_resume(text, ["codex"]))
 
 
 class RexHere(unittest.TestCase):
@@ -119,6 +125,7 @@ class RexHere(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         os.environ.pop("TERM_PROGRAM", None)
+        os.environ.pop("CODEX_HOME", None)
 
     def says(self, path=None, deadline=5.0):
         path = path or self.path
@@ -149,7 +156,7 @@ class RexHere(unittest.TestCase):
 class TestSetupTurnsItOff(RexHere):
     def test_no_config_file_yet(self):
         out = self.setup()
-        self.assertEqual(self.text().splitlines()[-1], LINE)
+        self.assertEqual(self.text().splitlines()[-2:], [LINE, CODEX])
         self.assertIn("+" + LINE, out)                          # shown first
         self.assertEqual(self.reloads, [self.text()])           # read again after the write
         self.assertEqual(self.changed, [self.path])
@@ -200,6 +207,7 @@ class TestSetupTurnsItOff(RexHere):
             out = self.setup(yes=True)
             self.assertIn(word, out)
             self.assertEqual((self.text(), self.asked, self.reloads), (text, [], []))
+            self.assertIn(LINE, out)                            # by hand: the line it is about
 
     def test_rex_cannot_say(self):
         with mock.patch.object(self.terms.REX, "config_says", lambda *a, **k: None):
@@ -277,6 +285,55 @@ class TestSetupTurnsItOff(RexHere):
         self.reload_says = "Rex could not do it (exit 1)"
         self.assertIn("rex config reload", self.setup())
         self.assertEqual(self.rc, 1)
+
+
+class TestCodexToo(RexHere):
+    def test_a_rule_of_yours_for_codex_stays(self):
+        yours = 'rex.set("resume.trust.codex.dir", "~/code")\n'
+        for text in (yours, CODEX + "\n"):
+            self.put(text)
+            self.setup(yes=True)
+            self.assertIn(LINE, self.text())
+            self.assertEqual(self.text().count("trust.codex"), 1)
+
+    def test_a_line_of_your_own_is_asked_about(self):
+        self.put(LINE + "\n")
+        out = self.setup(yes=True)
+        self.assertEqual(self.text(), LINE + "\n")
+        self.assertIn("Codex", out)
+        self.setup(reply="n")
+        self.assertIn("Codex", self.asked[-1])
+        self.assertNotIn("Claude", self.asked[-1])
+        self.assertEqual(self.text(), LINE + "\n")
+        self.setup(reply="y")
+        self.assertIn(CODEX, self.text())
+
+    def test_a_line_taken_out_stays_out(self):
+        self.setup(yes=True)
+        self.put(self.text().replace(CODEX + "\n", ""))         # taken out, as the README says
+        self.setup(yes=True)
+        self.assertNotIn(CODEX, self.text())
+
+    def test_rex_must_take_both_lines(self):
+        def half(path=None, deadline=5.0):                      # Rex takes the one for Claude Code
+            said = self.says(path)
+            if path:
+                said["resume_rules"].append({"name": "codex", "built_in": True, "rule": {"command": ["codex"]}})
+            return said
+        with mock.patch.object(self.terms.REX, "config_says", half):
+            self.assertIn("not written", self.setup(yes=True))
+        self.assertIsNone(self.text())
+
+    def test_a_codex_home_of_your_own_leaves_codex_to_rex(self):
+        os.environ["CODEX_HOME"] = "/u/codex"                   # the autosave job has none: it reads ~/.codex
+        self.setup(yes=True)
+        self.assertIn(LINE, self.text())
+        self.assertNotIn(CODEX, self.text())
+        self.assertNotIn("Codex threads", self.setup())
+
+    def test_no_nag_for_codex_alone(self):
+        self.put(LINE + "\n")
+        self.assertEqual(runner.rex_resumes(), "off")
 
 
 class TestWhoIsAsked(RexHere):

@@ -214,41 +214,42 @@ def rex_checks(rex):
 # takes Rex's rule for Claude Code away - and that one only: what else Rex starts again
 # (Codex, Pi, a program of a rule of yours) stays its own. Measured with real restarts
 # of a server, Rex 1.0.1, 2027-01-02.
-REX_LINE = 'rex.set("resume.trust.claude", false)'
+REX_LINES = {p: f'rex.set("resume.trust.{p}", false)' for p in ("claude", "codex")}
+REX_NAMES = {"claude": "Claude Code", "codex": "Codex"}
+REX_LINE = REX_LINES["claude"]
 
-REX_RESUME = f"""\
--- Added by `ccwho setup`. After a restart ccwho starts each Claude Code session in its
--- pane, with the command you started it with (`ccwho restore --open`). Rex would start
--- them all with plain `claude`. Other programs are not affected. To undo: remove this.
-{REX_LINE}
+_REX_RESUME = f"""\
+-- Added by `ccwho setup`. After a restart ccwho starts each Claude Code session and Codex
+-- thread in its pane, with what you started it with (`ccwho restore --open`). Rex would start
+-- them without it. Other programs are not affected. To undo: remove this.
 """
 
 
-def rex_resume_state(said):
-    """What Rex's config comes to (terms.Rex.config_says): will Rex start Claude Code
-    again? "on", "off", "own" (by a rule of the user's, or Rex's with a change of theirs),
+def rex_resume_state(said, program="claude"):
+    """What Rex's config comes to (terms.Rex.config_says): will Rex start Claude Code,
+    or `program`, again? "on", "off", "own" (by a rule of the user's, or Rex's with a change of theirs),
     "broken" (an error in the file: Rex goes on with what it read before), or "unknown"."""
-    def claude(rule):
+    def its(rule):
         first = (rule.get("command") or [""])[0]
-        return any(isinstance(w, str) and os.path.basename(w) == "claude"
+        return any(isinstance(w, str) and os.path.basename(w) == program
                    for w in (first if isinstance(first, list) else [first]))
     try:
         if said.get("settings_incomplete") or any(d.get("severity") == "error"
                                                   for d in said.get("diagnostics") or []):
             return "broken"
-        ours = [r for r in said["resume_rules"] if claude(r["rule"])]
+        ours = [r for r in said["resume_rules"] if its(r["rule"])]
         return ("off" if not ours else
                 "on" if all(r.get("built_in") and not r.get("changes") for r in ours) else "own")
     except (AttributeError, LookupError, TypeError):
         return "unknown"
 
 
-def add_rex_resume(text):
-    """The config file with Rex's rule for Claude Code taken away. Last: of two
+def add_rex_resume(text, programs=tuple(REX_LINES)):
+    """The config file with Rex's rules for these programs taken away. Last: of two
     settings Rex takes the later."""
     before = text or ""
     gap = "" if not before else "\n" if before.endswith("\n") else "\n\n"
-    return before + gap + REX_RESUME
+    return before + gap + _REX_RESUME + "".join(REX_LINES[p] + "\n" for p in programs)
 
 
 def usage_checks(roots, newest_age=None):

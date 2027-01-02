@@ -134,23 +134,27 @@ only when one saved session names it. Any other session gets a new tab. ccwho ne
 a line a second time: when Rex does not answer, the line may have been typed, and it says so.
 
 **If you use account tokens, let ccwho start the sessions.** Rex resumes Claude Code by
-itself, with plain `claude`. It keeps the session's `CLAUDE_CONFIG_DIR`, but not a
+itself, with plain `claude`. (For Codex it has a rule too, which acts once Codex reports its
+threads to Rex: in Rex 1.0.1 most do not.) It keeps the session's `CLAUDE_CONFIG_DIR`, but not a
 `CLAUDE_CODE_OAUTH_TOKEN`: a session on a token's account then runs on the wrong one
 ("On the account it was on", below). `ccwho setup` offers to stop that when you use Rex and
 a session ran on a token. It says when it does not know how some were started: ccwho will hold
-those. It shows the change, asks, and adds one line at the end of Rex's
+those. It shows the change, asks, and adds two lines at the end of Rex's
 config file (`~/.config/rex/init.lua`, or where your `REX_CONFIG` or `XDG_CONFIG_HOME` says):
 
 ```lua
 rex.set("resume.trust.claude", false)
+rex.set("resume.trust.codex", false)
 ```
 
-It is for Claude Code only. Rex still starts the other programs it can resume (Codex, Pi, a
-program with a rule of yours). Each Claude Code pane comes back as a shell in its folder,
+They are for Claude Code and Codex only. Rex still starts the other programs it can resume (Pi,
+a program with a rule of yours). Each pane of those two comes back as a shell in its folder,
 and `ccwho restore --open` starts the sessions, each with its own command. Rex checks the new
 file before it replaces the old one, and the old one is kept beside it. ccwho leaves a config
-with an error, or with a rule for Claude Code that you made or changed, as it is. To undo it,
-remove the line and run `rex config reload`. Where plain `claude` is right for every session,
+with an error, or with a rule for Claude Code that you made or changed, as it is, and a Codex
+rule of yours too. With `CODEX_HOME` set it leaves the second line out: the autosave job reads
+`~/.codex` only. To undo it,
+remove the lines and run `rex config reload`. Where plain `claude` is right for every session,
 nothing is changed. When that is so no more, the list and `ccwho doctor` say it. With Rex's
 resume on, `restore --open` opens what Rex did not bring back.
 
@@ -364,6 +368,17 @@ for a thread in VS Code or the ChatGPT app, Enter says where it runs: ccwho cann
 those windows forward. `x` kills its processes, after the usual box; end the thread where
 it runs. `ccwho ls` and `--json` list Claude
 Code sessions only.
+
+`ccwho save` also keeps each thread that a terminal shows, and `ccwho restore --open` starts it
+again as it does a Claude Code session: in the pane it was in, with `codex resume <thread id>` and
+the model, profile, sandbox and approval options it was started with.
+`--dangerously-bypass-approvals-and-sandbox` is not kept: give it again yourself. After the
+terminal is gone Codex's own server can still hold the thread; ccwho then starts it. It does not
+when another app has the thread, or when the open threads could not be read. Nor while another
+codex runs in a terminal: `/new` and `/resume` change the thread a codex shows, and nothing tells
+ccwho. So restore before you start a new codex; for one it leaves, ccwho prints the line to type.
+After `/new` in a pane that was started as `codex resume <thread id>`, the save keeps the first
+thread. A thread whose terminal is not known is not saved, and the save and the restore say how many.
 
 ## Sessions that ask each other
 

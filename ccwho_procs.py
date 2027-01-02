@@ -1263,6 +1263,54 @@ def codex_tui(cmd):
     return ""
 
 
+# what a thread is started again with, and only with a plain value: each goes into a
+# shell line. Not what skips the approvals: that is asked for each time
+_CODEX_KEPT = ("-m", "--model", "-p", "--profile", "-s", "--sandbox", "-a", "--ask-for-approval")
+_CODEX_VALUE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:/-]{0,63}\Z")
+
+
+def codex_kept(opts):
+    """Are these (off disk) options codex_opts gave?"""
+    return (isinstance(opts, list) and len(opts) % 2 == 0 and all(isinstance(o, str) for o in opts)
+            and all(n in _CODEX_KEPT and _CODEX_VALUE.match(v) for n, v in zip(opts[::2], opts[1::2])))
+
+
+def codex_opts(cmd):
+    """The options of this codex that its thread is to have again: [name, value, ...]."""
+    if codex_tui(cmd) is None:
+        return []
+    toks, out, i, seen = cmd.split(), [], 0, 0
+    rest = toks[_program(toks)[1]:]
+    while i < len(rest):
+        word = rest[i]
+        i += 1
+        if not word.startswith("-"):
+            # "resume", then its thread; after these a prompt: words of it are no options
+            if seen == 0 and word == "resume" or seen == 1 and _UUID.fullmatch(word):
+                seen += 1
+                continue
+            break
+        if word == "--":
+            break
+        name, eq, value = word.partition("=")
+        if name in _CODEX_VALUE_FLAGS:
+            if not eq:
+                value, i = "".join(rest[i:i + 1]), i + 1
+            if codex_kept([name, value]):
+                out += [name, value]
+        elif name in _CODEX_LIST_FLAGS and not eq:
+            while i < len(rest) and not rest[i].startswith("-"):
+                i += 1
+    return out
+
+
+def codex_shared(cmd):
+    """Is `cmd` the server that all the codex of a terminal share? It lives on when they
+    end, and holds their threads. Another app's serves that app alone."""
+    toks = (cmd or "").split()
+    return "app-server" in toks and any(w.startswith("unix://") or w == "--listen=unix://" for w in toks)
+
+
 def codex_stays(cmd):
     """Does `cmd` run a codex that starts threads in the folder it was started
     in - `codex`, with a prompt or not? Not one sent to another folder (-C) or

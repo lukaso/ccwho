@@ -403,7 +403,7 @@ def scan(cache=None, status=None, eng=None, session_apps=True, samples=None):
     given = dict({} if session_apps else {"session_apps": False},
                  **({} if samples is None else {"samples": samples}))
     rows, fleet = eng.collect(cache=cache, status=status, **given)
-    release_claims(eng.live_ids(rows), seen_at, seen_mono)
+    release_claims({*eng.live_ids(rows), *engine.codex_shown(fleet)}, seen_at, seen_mono)
     return rows, fleet
 
 
@@ -1578,7 +1578,7 @@ def known_entries():
                 man = json.load(fh)
         except (OSError, ValueError, RecursionError):
             continue
-        for e_ in engine.manifest_entries(man):
+        for e_ in engine.saved_entries(man):
             sid = e_.get("sessionId")
             # text only: a damaged id would stop `open` for every session
             if isinstance(sid, str) and sid and sid not in seen:
@@ -2616,7 +2616,7 @@ def known_apps(installed=None):
                 man = json.load(fh)
         except (OSError, ValueError, RecursionError):
             continue
-        for e_ in engine.manifest_entries(man):
+        for e_ in engine.saved_entries(man):
             sid = e_.get("sessionId")
             if isinstance(sid, str) and sid not in out:
                 app = _record_app(e_, installed)
@@ -2747,6 +2747,7 @@ def _not_from_an_id_s_middle(query, found):
         return sid.startswith(q) or q not in sid or q in _text_of(e_)
     return [e_ for e_ in found if kept(e_)]
 
+CODEX_UNREAD = "the Codex threads that run now could not be read"
 OPEN_USAGE = ("usage: ccwho open <session>   its id, a short id, its name, its tty, its pid,"
               " or words of its title")
 
@@ -2779,13 +2780,14 @@ def open_session(argv, from_index=False, live_only=False):
         print(OPEN_USAGE, file=sys.stderr)
         return 2
     status = {}
-    rows, _ = scan(cache={}, status=status, samples=0)
+    rows, fleet = scan(cache={}, status=status, samples=0)
     source_ok = status.get("source_ok", False)
     row = None
     me = engine.agent_id(os.environ)         # an agent's own session, or None
     if engine._LINK_SESSION_ID.match(query):
         sid = query.lower()                 # running, parked, saved, or indexed
-        seen = [r for r in rows if r.get("sessionId") == sid or sid in (r.get("parked") or [])]
+        seen = [r for r in rows + engine.codex_rows(fleet)
+                if r.get("sessionId") == sid or sid in (r.get("parked") or [])]
         if seen:
             # seen running: decided from its own row, as a short id is
             row, rows, source_ok = seen[0], seen[:1], True
@@ -2845,6 +2847,9 @@ def open_session(argv, from_index=False, live_only=False):
     entries = known_entries()
     if from_index and not any(e_.get("sessionId") == sid for e_ in entries):
         entries += [e_ for e_ in (indexed_entry(sid),) if e_]
+    if codex_unread(fleet) and any(engine.is_codex(e_) and e_.get("sessionId") == sid for e_ in entries):
+        print(f"ccwho open: not reopening {sid} - {CODEX_UNREAD}", file=sys.stderr)
+        return 4                            # could not tell
     action, value = engine.resolve_open(sid, rows, entries, source_ok=source_ok)
     if action == "jump":
         # the row it was seen in - a parked terminal's, for a job it parked
@@ -4092,10 +4097,10 @@ REX_WHY = ("After a restart Rex starts every Claude Code session with plain `cla
 
 
 def rex_setup(yes=False, ask=None, changed=None):
-    """Turn Rex's own resume of Claude Code off, for a person who works in Rex and has a
-    session on an account's token: shown and asked for, as the statusLine. Where ccwho
-    cannot tell (engine.plain_loses_account) it only asks: --yes is no guess. Rex itself reads the new file first, beside the real one: one it cannot read is never put in
-    place. A no is kept for --yes and doctor. `changed`, a list, is told of a file
+    """Turn Rex's own resume of Claude Code and Codex off, for a person who works in Rex
+    and has a session on an account's token: shown and asked for, as the statusLine. Where
+    ccwho cannot tell (engine.plain_loses_account) it only asks: --yes is no guess. Rex
+    itself reads the new file first, beside the real one: one it cannot read is never put in place. A no is kept for --yes and doctor. `changed`, a list, is told of a file
     written. The exit code."""
     changed = [] if changed is None else changed
     ask = ask or _ask_tty
@@ -4109,16 +4114,27 @@ def rex_setup(yes=False, ask=None, changed=None):
         return 0
     said = rex.config_says()
     state = setup.rex_resume_state(said)
-    by_hand = f"     To do it by hand, add this to Rex's config: {setup.REX_LINE}"
+    states = {p: setup.rex_resume_state(said, p) for p in setup.REX_LINES}
+    if os.environ.get("CODEX_HOME"):    # the autosave job does not have it, and saves no thread of it
+        states.pop("codex")
+    off = [p for p, its in states.items() if its == "on"]       # to turn off
+    by_hand = "     To do it by hand, add this to Rex's config: " + "; ".join(
+        setup.REX_LINES[p] for p, its in states.items() if its != "off")
     if state == "off":
-        print(f"note {label} the config says off, but Rex's server still starts Claude Code: run"
-              " rex config reload. If that does not help, it reads another config file" if live else
-              f"ok   {label} off: ccwho starts the sessions after a restart")
-        return 0
-    if not any(engine.plain_loses_account()):       # a new machine: look at those that run now
+        if live:
+            print(f"note {label} the config says off, but Rex's server still starts Claude Code: run"
+                  " rex config reload. If that does not help, it reads another config file")
+            return 0
+        if not off:
+            print(f"ok   {label} off: ccwho starts the sessions after a restart")
+            return 0
+        if yes:                         # the line for Codex not there is a choice too
+            print(f"ok   {label} off for Claude Code. Rex starts Codex - ccwho setup without --yes asks")
+            return 0
+    elif not any(engine.plain_loses_account()):       # a new machine: look at those that run now
         with contextlib.suppress(Exception):
             scan(cache={}, session_apps=False, samples=0)
-    sure, unsure = engine.plain_loses_account()
+    sure, unsure = engine.plain_loses_account() if state != "off" else (1, 0)
     if not (sure or unsure):
         print(f"ok   {label} left to Rex: plain claude reaches the account of every session it knows."
               " The list says when that changes")
@@ -4127,7 +4143,7 @@ def rex_setup(yes=False, ask=None, changed=None):
         print(f"note {label} left to Rex: ccwho does not know how {unsure} session(s) were started."
               " ccwho setup without --yes asks")
         return 0
-    if state != "on":
+    if state not in ("on", "off"):
         print(f"note {label} " + {
             "own": "left alone: your own rule in Rex's config starts Claude Code",
             "broken": "not changed: Rex's config has an error - see `rex config check`, then run ccwho setup again",
@@ -4142,14 +4158,16 @@ def rex_setup(yes=False, ask=None, changed=None):
     if yes and os.path.exists(rex_kept_path()):
         print(f"ok   {label} on (your choice) - ccwho setup without --yes asks again")
         return 0
-    new = setup.add_rex_resume(before)
-    print(f"todo {label} stop Rex from starting Claude Code, and nothing else:")
+    new = setup.add_rex_resume(before, off)
+    print(f"todo {label} stop Rex from starting {' and '.join(setup.REX_NAMES[p] for p in off)}, and nothing else:")
     print(setup.settings_diff(before, new, path), end="")
     if not yes:
-        reply = ask(f"{REX_WHY}" + (
+        reply = ask("After a restart Rex can start Codex threads itself. Let ccwho start them, with the"
+                    " model and the limits each had? [y/N] " if state == "off" else f"{REX_WHY}" + (
             f" ccwho does not know the start command of {unsure} session(s): it will hold those, and say how"
             " to start them." if unsure else "")
-            + " Let ccwho start them instead, each with its own command? [y/N] ")
+            + " Let ccwho start them instead, each with its own command"
+            + (", and the Codex threads too" if "codex" in off else "") + "? [y/N] ")
         if reply is None:
             print("  not asked (no terminal) - run ccwho setup in a terminal to add it")
             return 0
@@ -4164,7 +4182,7 @@ def rex_setup(yes=False, ask=None, changed=None):
             return 0
     with contextlib.suppress(OSError):
         os.unlink(rex_kept_path())
-    why = _rex_reads(path, new)
+    why = _rex_reads(path, new, off)
     if why:
         print(f"  {path}: not written - {why}\n{by_hand}, where it fits. Then run: rex config reload")
         return 1
@@ -4185,7 +4203,7 @@ def rex_setup(yes=False, ask=None, changed=None):
     return 0
 
 
-def _rex_reads(path, text):
+def _rex_reads(path, text, off):
     """Would this text at `path` do what it is for? "", or why not. Rex reads it from a
     file beside that one, where it finds the files that one requires."""
     trial = ""
@@ -4195,7 +4213,8 @@ def _rex_reads(path, text):
         os.close(fd)
         with open(trial, "w", encoding="utf-8") as fh:
             fh.write(text)
-        return ("" if setup.rex_resume_state(engine.terms.REX.config_says(trial)) == "off"
+        said = engine.terms.REX.config_says(trial)
+        return ("" if all(setup.rex_resume_state(said, p) == "off" for p in off)
                 else "Rex could not use it with that at its end")
     except OSError as ex:
         return f"cannot write in its folder ({ex.strerror or type(ex).__name__})"
@@ -4572,7 +4591,7 @@ def save(argv):
     status = {}
     # no tab names from Terminal.app: a restore has no use for them (#30), and
     # the launchd job's ask would bring a prompt naming its python
-    rows, _ = scan(cache={}, status=status, session_apps=False, samples=0)
+    rows, fleet = scan(cache={}, status=status, session_apps=False, samples=0)
     if not status.get("source_ok", True):
         print("ccwho save: cannot reach `claude agents` - nothing written.", file=sys.stderr)
         print("  A save that cannot ask must not answer: an empty manifest would be",
@@ -4587,9 +4606,11 @@ def save(argv):
     # this boot (a reboot gives its pids and ttys out again; a save from before
     # the boot was recorded may hold a pane copied by session id alone), and
     # only for the same process (manifest_from_rows)
-    in_rex = any(r.get("terminal") == engine.terms.REX.key for r in rows)
-    last = newest_manifest() if panes is None or in_rex else {}
-    before = ({e_.get("sessionId"): e_ for e_ in engine.manifest_entries(last)
+    codex = [dict(r, codexHome=os.environ.get("CODEX_HOME", "")) for r in engine.codex_rows(fleet)]
+    in_rex = any(r.get("terminal") == engine.terms.REX.key for r in rows + codex)
+    unread = codex_unread(fleet)
+    last = newest_manifest() if panes is None or in_rex or unread else {}
+    before = ({e_.get("sessionId"): e_ for e_ in engine.saved_entries(last)
                if isinstance(e_.get("sessionId"), str)}
               if boot and last.get("boot") == boot else None)
     known = before if panes is None else None
@@ -4606,12 +4627,16 @@ def save(argv):
                   if own_tty.get(str(r["pid"])) == engine.terms.short_tty_full(r.get("tty") or "")}
                  if panes is None else None)
     man = engine.manifest_from_rows(rows, why_not=save_problem, panes=panes, known=known,
-                                    boot=boot, env_panes=env_panes, rex_known=before,
+                                    boot=boot, env_panes=env_panes, rex_known=before, codex=codex,
                                     rex_panes=engine.terms.REX.panes_by_tty() if in_rex else None)
-    if man["count"] == 0:
+    if unread:          # not known is not none: those of the last save of this boot stay
+        man["codex"] = [e_ for e_ in (before or {}).values() if engine.is_codex(e_)]
+    if man["count"] == 0 and not man["codex"]:
         # Writing this would only push a manifest that HAS something out of the
         # keep-20 window. Nothing to restore is not something to record.
-        print("no restorable sessions - nothing written.")
+        lost = man["skippedWhy"].get(engine.NO_TERMINAL)
+        print("no restorable sessions - nothing written."
+              + (f" Not saved: {lost} {engine.NO_TERMINAL}." if lost else ""))
         return 0
     out = _arg(argv, "--out", None)
     if not out:
@@ -4656,11 +4681,14 @@ def save(argv):
                   if e_.get("pane") and e_["pane"] == (env_panes or {}).get(str(e_.get("pid", ""))))
         print(f"iTerm2 not asked - found the pane of {found} of {len(in_iterm)} session(s):"
               f" {own} from their process, {found - own} from the last save")
-    rex_rows = [e_ for e_ in man["sessions"] if e_.get("terminal") == engine.terms.REX.key]
+    rex_rows = [e_ for e_ in man["sessions"] + man["codex"] if e_.get("terminal") == engine.terms.REX.key]
     found = sum(1 for e_ in rex_rows if e_.get("rexPane"))
     if found < len(rex_rows):
         print(f"Rex: found the pane of {found} of {len(rex_rows)} session(s)")
-    print(f"saved {man['count']} session(s){note} -> {out}")
+    print(f"saved {man['count']} session(s)"
+          + (f" and {len(man['codex'])} Codex thread(s)" if man["codex"] else "") + f"{note} -> {out}")
+    if unread:
+        print(CODEX_UNREAD + (": kept those of the last save" if man["codex"] else ": none saved"))
     print("after the reboot:  ccwho restore        (add --open to reopen them)")
     return 0
 
@@ -4682,7 +4710,7 @@ def list_manifests():
         try:
             with open(os.path.join(d, n)) as fh:
                 man = json.load(fh)
-            count = len(engine.manifest_entries(man))
+            count = len(engine.saved_entries(man))
         except (OSError, ValueError, RecursionError):
             count = -1
         held = "unreadable" if count < 0 else "%2d session%s" % (count, "" if count == 1 else "s")
@@ -4858,6 +4886,10 @@ class _OneLinePerWrite(io.StringIO):
         return super().write(_one_line(body) + end)
 
 
+CODEX_LEFT, NOT_SAVED = "not started: ", "not in this save: "       # how restore's lines begin
+CODEX_NOT_STARTED = "Codex thread(s) not started"
+
+
 def _reopen_saved(path, report=None):
     out = _OneLinePerWrite()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
@@ -4865,6 +4897,13 @@ def _reopen_saved(path, report=None):
     text = out.getvalue()
     if report is not None:
         report["iterm_windows"] = _iterm_windows(text)
+    lost = re.search(rf"^{NOT_SAVED}(\d+) ", text, re.M)
+    return _what_reopened(path, text, rc) + (
+        f". {lost.group(1)} Codex thread(s) are not in it - codex resume finds them" if lost else "")
+
+
+def _what_reopened(path, text, rc):
+    """A restore's output as the one line `o` shows."""
     if rc:
         tail = [l for l in text.splitlines() if l.strip()]
         last = (tail[-1] if tail else "see `ccwho restore --open`").removeprefix("ccwho restore: ")
@@ -4884,6 +4923,9 @@ def _reopen_saved(path, report=None):
                   r"(?:, \d+ already running or starting)?)\.$", text, re.M)
     if m:
         return m.group(1)
+    m = re.search(r"^(nothing reopened: \d+ " + re.escape(CODEX_NOT_STARTED) + r".*)\.$", text, re.M)
+    if m:
+        return f"{m.group(1)} - ccwho restore --open says why"
     m = re.search(r"^(nothing reopened: \d+ held(?:, \d+ [a-zA-Z ]+)*)\.$", text, re.M)
     if m:
         return f"{m.group(1)} - ccwho restore says what starts each"
@@ -4897,6 +4939,7 @@ def _restore_counts(text):
     out, still waiting, held, blocked, changed - in the words `o` shows."""
     left = sum(1 for l in text.splitlines() if l.startswith("ccwho restore: not reopening"))
     away = sum(1 for l in text.splitlines() if l.startswith("not reopened: "))
+    codex = sum(1 for l in text.splitlines() if l.startswith(CODEX_LEFT))
     kept = sum(1 for l in text.splitlines() if l.startswith("held: "))
     waiting = sum(1 for l in text.splitlines() if l.startswith("ccwho restore: still waiting on"))
     held = sum(1 for l in text.splitlines() if l.startswith("ccwho restore: holding"))
@@ -4917,6 +4960,7 @@ def _restore_counts(text):
     gone = next(iter(quit_)) if len(quit_) == 1 else "the terminal app"
     return ((f", {away} not reopened - Claude Desktop or a program ran"
              f" {'it' if away == 1 else 'them'}" if away else "")
+            + (f", {codex} {CODEX_NOT_STARTED} - ccwho restore --open says why" if codex else "")
             + (f", {left} left out - they could not resume" if left else "")
             + (f", {kept} held - ccwho restore says what starts {'it' if kept == 1 else 'each'}"
                if kept else "")
@@ -5031,7 +5075,7 @@ def restore(argv):
                   f"nothing to reopen: {len(away) - len(ran)} held"
                   + (f", {len(ran)} ran in Claude Desktop or a program" if ran else "") + ".")
             return 0
-        n = len(engine.first_entries(engine.manifest_entries(man))) - len(away)
+        n = len(engine.first_entries(engine.saved_entries(man))) - len(away)
         # a pane id is iTerm2's: one on another app's record is nothing to
         # count - told by the record alone, with no look for the app. Only the
         # panes --open could fill: of the sessions it would reopen
@@ -5065,9 +5109,10 @@ def restore(argv):
         # click does, and an unreadable fleet opens nothing at all.
         # --plain is the person's word, never the file's
         entries = [dict({k: v for k, v in e_.items() if k != "_plain"}, **({"_plain": True} if plain else {}))
-                   for e_ in engine.manifest_entries(man)]
+                   for e_ in engine.saved_entries(man)]
         status = {}
-        live, _ = scan(cache={}, status=status, samples=0)
+        live, fleet = scan(cache={}, status=status, samples=0)
+        live = live + engine.codex_rows(fleet)
         source_ok = status.get("source_ok", False)
         if not source_ok:
             print("ccwho restore: cannot read the live session list - not reopening"
@@ -5076,7 +5121,8 @@ def restore(argv):
                   " and here it would be every one of them.", file=sys.stderr)
             return 4                        # could not tell
         openable, running, unusable, starting = [], [], [], []
-        gone, windowless, on_hold = [], [], []
+        gone, windowless, on_hold, codex_left = [], [], [], []
+        unread = codex_unread(fleet)
         # why_held's reasons -> the entries held for each (the rest: starting)
         held = {"old list": [], "newer": [], "unreadable": [], "unresolved": [], "sending": [],
                 "cut off": []}
@@ -5092,8 +5138,12 @@ def restore(argv):
             # --check takes them the same way
             for e_ in engine.first_entries(entries):
                 sid = e_.get("sessionId", "")
-                action, _v = engine.resolve_open(sid, live, [e_], source_ok=True)
-                if action in ("jump", "attach", "program"):
+                action, said = engine.resolve_open(sid, live, [e_], source_ok=True)
+                if unread and engine.is_codex(e_):
+                    gone.append((e_, CODEX_UNREAD))
+                elif action == "program" and engine.is_codex(e_):
+                    codex_left.append((e_, said))       # it may run, or may not
+                elif action in ("jump", "attach", "program"):
                     running.append((e_, action))
                 elif action in ("resume", "held"):
                     # as --check sorts it (engine.sort_saved)
@@ -5123,6 +5173,8 @@ def restore(argv):
                     continue
                 print(f"already open: {_named(e_)}"
                       f" - focus it with `ccwho open {e_.get('sessionId', '')}`")
+            for e_, why in codex_left:
+                print(f"{CODEX_LEFT}{_named(e_)} - {why}")
             for e_, _ in starting:
                 print(f"already starting: {_named(e_)}"
                       " - another ccwho is opening it")
@@ -5133,6 +5185,10 @@ def restore(argv):
                 print(f"held: {_named(e_)} - {_one_line(why)}")
             if on_hold:
                 print(engine.held_too(named))
+            why_not = man.get("skippedWhy") if isinstance(man, dict) else None
+            lost = why_not.get(engine.NO_TERMINAL) if isinstance(why_not, dict) else None
+            if lost:
+                print(f"{NOT_SAVED}{_one_line(str(lost))} {engine.NO_TERMINAL} - find each with codex resume")
             for e_, why in gone:
                 print(f"ccwho restore: not reopening {_named(e_)}"
                       f" - {_one_line(why)}", file=sys.stderr)
@@ -5206,6 +5262,12 @@ def restore(argv):
                     windows = sum(1 for e_ in group if engine.restore_command(e_)
                                   and not fill.get(e_.get("sessionId", "")))
                     launches.append((app, group, script, windows))
+            if not launches and codex_left and not (unusable or gone or waiting):
+                more = [f"{n} {what}" for n, what in (
+                    (len(on_hold), "held"), (len(windowless), "ran in Claude Desktop or a program"),
+                    (len(running) + len(starting), "already running or starting")) if n]
+                print(", ".join([f"nothing reopened: {len(codex_left)} {CODEX_NOT_STARTED}"] + more) + ".")
+                return 0
             if not launches and on_hold and not (unusable or gone or waiting):
                 more = [f"{len(windowless)} ran in Claude Desktop or a program"] if windowless else []
                 more += ([f"{len(running) + len(starting)} already running or starting"]
@@ -5322,7 +5384,8 @@ def restore(argv):
     # save takes: the ids are all it needs
     status, rows = {}, []
     try:
-        rows, _ = scan(cache={}, status=status, session_apps=False, samples=0)
+        rows, fleet = scan(cache={}, status=status, session_apps=False, samples=0)
+        rows = rows + [r for r in engine.codex_rows(fleet) if r.get("tty")]
     except Exception:       # after a reboot this list is what you need: the scan only marks it
         status["source_ok"] = False
     # one seen running runs, whatever else could not be read (as `ccwho open`)

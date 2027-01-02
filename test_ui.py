@@ -4110,6 +4110,15 @@ class TestOOffersTheSaves(UiTest):
             await self.opened(pilot)
             self.assertIsInstance(app.screen, ui.SavesMenu)
 
+    async def test_a_codex_thread_counts_as_running_when_a_terminal_shows_it(self):
+        fleet = ui.Fleet([], True, "12:00:00", procs={"codex_threads": [
+            {"thread": "t-shown", "cwd": "/p", "tty": "ttys007", "host_pid": 9},
+            {"thread": "t-served", "cwd": "/p", "tty": "", "host_pid": 9}]})
+        app = self.app(collector=FakeCollector(fleet=fleet))
+        async with app.run_test() as pilot:
+            await self.opened(pilot)
+            self.assertEqual(self.asked, [{"t-shown"}])
+
     async def test_the_menu_asks_about_the_sessions_running_now(self):
         app = self.app()
         async with app.run_test() as pilot:

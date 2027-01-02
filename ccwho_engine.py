@@ -641,9 +641,21 @@ def answers_for(row):
     return [row.get("sessionId")] + list(row.get("parked") or [])
 
 
+def codex_shown(fleet):
+    """The ids of the Codex threads that a terminal shows now."""
+    return {t["thread"] for t in (fleet.get("codex_threads") if isinstance(fleet, dict) else None) or []
+            if isinstance(t, dict) and isinstance(t.get("thread"), str) and t.get("tty")}
+
+
 def live_ids(rows):
     """Every session id the rows say is running, the parked terminals included."""
     return {sid for r in rows or [] for sid in answers_for(r) if sid}
+
+
+def running_ids(rows, fleet):
+    """Every id, of a session or a Codex thread, that runs in what collect() gave. Of a
+    thread: that a terminal shows it. Codex's server holds it longer."""
+    return live_ids(r for r in rows or [] if r.get("kind") != "codex") | codex_shown(fleet)
 
 
 def _plain(line):
@@ -2277,6 +2289,16 @@ def resolve_open(session_id, live_rows, entries, source_ok=True):
     if not source_ok:
         return ("unknown", "cannot read the live session list")
     for r in live_rows or []:
+        if r.get("kind") == "codex":
+            if r.get("sessionId") == session_id:
+                if r.get("tty"):
+                    return ("jump", short_tty(r["tty"]))
+                if r.get("attention") == "program":
+                    return ("program", "a program runs it")
+                if r.get("elsewhere") or r.get("unsure"):
+                    return ("program", "it is open in another app" if r.get("elsewhere") else
+                            f"it may be open: a codex runs in a terminal. If that is not it: codex resume {session_id}")
+            continue                # only Codex's server has it, which outlives its terminal
         # a terminal that parked a job shows it: the row that answers for it
         # (parked_terminals) lists it in `parked`
         if r.get("sessionId") == session_id or session_id in (r.get("parked") or []):
@@ -3006,6 +3028,21 @@ def codex_ttys(threads, commands, ttys, shown=(), folders=lambda pids: {},
     return out
 
 
+def codex_places(threads, commands, ttys, where):
+    """What starting each thread again needs to know, put on it, after codex_ttys
+    (`where`): "tui_pid", "opts" of the codex that draws it; and for one no terminal is
+    known to show, "elsewhere": another app holds it, or "unsure": a codex runs in a
+    terminal, and that one may show it. Any may: /new and /resume change the thread of
+    a codex, and its command line stays as it was."""
+    draws = [pid for pid in sorted(ttys) if procs.codex_tui(commands.get(pid)) is not None]
+    for t in threads or []:
+        tty = where.get(t["thread"], "")
+        on = next((pid for pid in draws if tty and ttys[pid] == tty), None)
+        away = not tty and not procs.codex_shared(commands.get(t.get("host_pid")))
+        t.update(tui_pid=on, opts=procs.codex_opts(commands.get(on)) if on else [], elsewhere=away,
+                 unsure=bool(draws) and not tty and not away and t.get("source") != "exec")
+
+
 def codex_attention(t, now):
     """A Codex thread's row state: asks / review / stopped / busy / waiting -
     or program: `codex exec` is started by a program, as `claude -p` (D22)."""
@@ -3147,6 +3184,8 @@ def codex_rows(fleet, now=None):
                     # the terminal that shows it (codex_ttys), as a Claude row's
                     "tty": t.get("tty") or "", "terminal": t.get("terminal") or "",
                     "windowed": t.get("windowed"),
+                    "tui_pid": t.get("tui_pid"), "opts": list(t.get("opts") or []),
+                    "unsure": bool(t.get("unsure")), "elsewhere": bool(t.get("elsewhere")),
                     "mtime": t.get("mtime"),
                     "host_pid": t.get("host_pid"), "procs": t.get("procs") or 0,
                     "ports": t.get("ports"), "pids": list(t.get("pids") or [])})
@@ -3703,7 +3742,7 @@ def same_process(row, was):
 
 
 def manifest_from_rows(rows, now=None, why_not=None, panes=None, known=None, boot=None,
-                       env_panes=None, rex_panes=None, rex_known=None):
+                       env_panes=None, rex_panes=None, rex_known=None, codex=()):
     """Capture the live fleet. Pure: the caller supplies the rows and the clock.
 
     Order is the caller's (collect() sorts needs-you first), so the restore list
@@ -3728,6 +3767,9 @@ def manifest_from_rows(rows, now=None, why_not=None, panes=None, known=None, boo
     rex_panes: tty -> {"pane"} from terms.REX.panes_by_tty(), for the sessions in
     Rex: `rexPane`. One it does not have is taken from `rex_known`, the last save
     of this boot, for the same process: Rex did not answer, or not for that one.
+
+    codex: codex_rows(), of which those a terminal shows are saved, in a list of
+    their own: a ccwho from before it reads `sessions`, and would start each as Claude.
 
     boot: this boot's id, recorded so the next save can tell a save made before
     a reboot, whose pids and ttys are given out again.
@@ -3777,7 +3819,27 @@ def manifest_from_rows(rows, now=None, why_not=None, panes=None, known=None, boo
             pane = ((rex_panes or {}).get(tty) or {}).get("pane") or (
                 was.get("rexPane") if same_process(r, was) else "")
         kept[-1]["rexPane"] = pane if isinstance(pane, str) else ""     # off disk: text, or none
+    threads = []
+    for r in codex or ():
+        if r.get("attention") == "program" or not (r.get("tty") or r.get("unsure")):
+            continue                # a program's, an app's: it stays where it ran
+        why = (NO_TERMINAL if not r.get("tty") else
+               "no id or no cwd" if not r.get("cwd") else why_not(r) if why_not else "")
+        if why:
+            why_count[why] = why_count.get(why, 0) + 1
+            continue
+        tty, was = terms.short_tty_full(r["tty"]), (rex_known or {}).get(r["sessionId"]) or {}
+        e_ = {"kind": "codex", "sessionId": r["sessionId"], "cwd": r["cwd"], "project": r.get("project", ""),
+              "first": r.get("title", "") if r.get("named") else "", "tty": r["tty"], "pid": r.get("tui_pid"),
+              "terminal": r.get("terminal", ""), "opts": list(r.get("opts") or []),
+              "codexHome": r.get("codexHome", "")}
+        for key, app, its in (("pane", terms.ITERM2, panes), ("rexPane", terms.REX, rex_panes)):
+            got = (((its or {}).get(tty) or {}).get("pane") or (was.get(key) if same_process(e_, was) else "")
+                   if e_["terminal"] == app.key else "")
+            e_[key] = got if isinstance(got, str) else ""
+        threads.append(e_)
     return {"version": MANIFEST_VERSION, "savedAt": now, "boot": boot, "count": len(kept),
+            "codex": threads,
             "skipped": sum(why_count.values()), "skippedWhy": why_count,
             "sessions": kept}
 
@@ -3786,9 +3848,25 @@ def _resumable(entry):
     """Does this saved session say what a resume line needs: an id of an id's
     shape, and the folder it worked in?"""
     sid = entry.get("sessionId", "") if isinstance(entry, dict) else ""
+    if is_codex(entry) and not (isinstance(sid, str) and procs._UUID.fullmatch(sid)):
+        return False                # codex resumes by a name too: the wrong thread
     # an id is text: a number off disk passes the pattern as str(), and every
     # lookup by it raises (review 8 of env-panes)
     return isinstance(sid, str) and bool(_SESSION_ID.match(sid) and str(entry.get("cwd", "") or ""))
+
+
+def is_codex(entry):
+    """Is this saved entry, or this row, a Codex thread?"""
+    return isinstance(entry, dict) and entry.get("kind") == "codex"
+
+
+def _codex_line(entry):
+    """What starts a saved Codex thread again: the options it had, in its CODEX_HOME."""
+    home, opts = entry.get("codexHome"), entry.get("opts")
+    return "cd %s && %scodex resume %s" % (
+        shlex.quote(str(entry["cwd"])),
+        f"CODEX_HOME={shlex.quote(home)} " if isinstance(home, str) and home else "",
+        " ".join([*(map(shlex.quote, opts) if procs.codex_kept(opts) else ()), entry["sessionId"]]))
 
 
 def _start_of(entry):
@@ -3859,6 +3937,8 @@ def restore_command(entry):
     """
     if not _resumable(entry):
         return None
+    if is_codex(entry):
+        return _codex_line(entry)
     rec = _start_of(entry)
     word = starts.words(rec) or ("claude" if entry.get("_plain") is True else "")
     if not word:
@@ -3872,6 +3952,8 @@ def restore_command(entry):
 
 def start_word(entry):
     """The word restore_command's line starts this session with."""
+    if is_codex(entry):
+        return "codex"
     rec = _start_of(entry) if _resumable(entry) else None
     return rec["word"] if rec and rec["word"] and not starts.why_held(rec) else "claude"
 
@@ -3879,7 +3961,7 @@ def start_word(entry):
 def own_start(entry):
     """What starts a session whose launcher picks it, or "": printed, never
     typed - it names no session, so it could open another conversation."""
-    rec = _start_of(entry) if _resumable(entry) else None
+    rec = _start_of(entry) if _resumable(entry) and not is_codex(entry) else None
     return f"cd {shlex.quote(str(entry['cwd']))} && {rec['word']}" if rec and rec["own"] else ""
 
 
@@ -3893,7 +3975,7 @@ def held_note(entry, way=False):
     """Why ccwho does not start this saved session itself, and what to do, or
     "". A plain `claude` would run it on another account, and nothing would say so.
     `way`: with the line that does it all the same, for this one session."""
-    if not _resumable(entry) or entry.get("_plain") is True:
+    if not _resumable(entry) or entry.get("_plain") is True or is_codex(entry):
         return ""
     rec = _start_of(entry)
     why = starts.why_held(rec)
@@ -3910,15 +3992,23 @@ def held_note(entry, way=False):
     return ""
 
 
+NO_TERMINAL = "Codex thread(s) whose terminal is not known"
+
+
 def manifest_entries(manifest):
-    """Sessions out of a manifest read off disk. Tolerates anything: a file that
-    predates a format change must degrade to 'nothing saved', never a traceback."""
-    if not isinstance(manifest, dict):
-        return []
-    sessions = manifest.get("sessions")
-    if not isinstance(sessions, list):
-        return []
-    return [s for s in sessions if isinstance(s, dict)]
+    """Claude Code sessions out of a manifest read off disk. Tolerates anything: a file that
+    predates a format change must degrade to 'nothing saved', never a traceback. No Codex
+    thread: a list open since before those were saved asks this one, and would start each."""
+    sessions = manifest.get("sessions") if isinstance(manifest, dict) else None
+    return [s for s in sessions if isinstance(s, dict)] if isinstance(sessions, list) else []
+
+
+def saved_entries(manifest):
+    """manifest_entries, and the Codex threads after them."""
+    threads = manifest.get("codex") if isinstance(manifest, dict) else None
+    # what it is, its list says: nothing may take one for a Claude session
+    return manifest_entries(manifest) + [dict(t, kind="codex") for t in (
+        threads if isinstance(threads, list) else ()) if isinstance(t, dict) and "sessionId" in t]
 
 
 def manifest_name(now=None):
@@ -3961,13 +4051,13 @@ def save_points(saves, live_ids=(), booted=None):
             except ValueError:
                 at = None
         # a string, or it is not a session: one damaged entry must not stop the menu
-        sids = ({e.get("sessionId") for e in manifest_entries(man)
+        sids = ({e.get("sessionId") for e in saved_entries(man)
                  if isinstance(e.get("sessionId"), str) and e.get("sessionId")}
                 if isinstance(man, dict) else None)
         running = len(sids & live) if sids is not None else 0
         # what a restore leaves where it ran (no_window): not "to reopen" - by
         # the first entry of an id, as restore opens it
-        first = {e["sessionId"]: e for e in first_entries(manifest_entries(man))
+        first = {e["sessionId"]: e for e in first_entries(saved_entries(man))
                  if isinstance(e.get("sessionId"), str) and e.get("sessionId")}
         away = {sid for sid, e in first.items() if left_by_restore(e)} - live
         points.append({"name": name, "at": at,
@@ -4024,10 +4114,19 @@ def save_point_line(point, now=None, booted=None):
 def manifest_transcript_finder(manifest):
     """transcript_for for check_manifest: a saved session from another config dir
     has its transcript under that dir, not under the known roots."""
-    dirs = [e.get("configDir") for e in manifest_entries(manifest)
+    homes = {e["sessionId"]: e.get("codexHome") for e in saved_entries(manifest) if is_codex(e)
+             and isinstance(e["sessionId"], str)}
+    dirs = [e.get("configDir") for e in saved_entries(manifest)
             if isinstance(e.get("configDir"), str) and e.get("configDir")]
     roots = all_roots({"_extra_roots": dirs})
-    return lambda sid: transcript_path(sid, roots=roots)
+    return lambda sid: _codex_rollout(homes[sid], sid) if sid in homes else transcript_path(sid, roots=roots)
+
+
+def _codex_rollout(home, thread):
+    """A Codex thread's transcript, or None: what `codex resume` needs of it."""
+    found = glob.glob(os.path.join(glob.escape(home if isinstance(home, str) and home else codex_home()),
+                                   "sessions", "*", "*", "*", f"rollout-*-{thread}.jsonl"))
+    return found[0] if found else None
 
 
 def check_manifest(manifest, problem_of):
@@ -4045,7 +4144,7 @@ def check_manifest(manifest, problem_of):
     An EMPTY manifest fails. "Nothing to restore" is the exact shape of the bug
     this tool exists to prevent, so it must never read as a clean bill of health.
     """
-    entries = first_entries(manifest_entries(manifest))
+    entries = first_entries(saved_entries(manifest))
     if not entries:
         return (False, [("(manifest)", "no sessions in it - run `ccwho save` while they are open")],
                 [], [])
@@ -4063,7 +4162,7 @@ def check_manifest(manifest, problem_of):
 
 def saved_name(entry):
     """A saved session as restore names it: its project, else its id."""
-    return str(entry.get("project") or entry.get("sessionId") or "?")
+    return str(entry.get("project") or entry.get("sessionId") or "?") + (" (codex)" if is_codex(entry) else "")
 
 
 def sort_saved(entry, problem_of):
@@ -4153,7 +4252,7 @@ def render_restore(manifest, color=True, width=None, links=False, live=None, pat
     resume line. `path`: the save, when it was named (--from)."""
     c = _C if color else {k: "" for k in _C}
     live = live or {}
-    entries = manifest_entries(manifest)
+    entries = saved_entries(manifest)
     m = manifest if isinstance(manifest, dict) else {}
     when = m.get("savedAt")
     stamp = ""
@@ -4168,7 +4267,7 @@ def render_restore(manifest, color=True, width=None, links=False, live=None, pat
     any_held = False
     for i, s_ in enumerate(entries, 1):
         cmd = restore_command(s_)
-        name = _text(s_.get("project")) or "?"
+        name = (_text(s_.get("project")) or "?") + (" (codex)" if is_codex(s_) else "")
         head = "%s%2d. %s%s" % (c["bold"], i, osc8(name, open_url(s_), links), c["reset"])
         was = _text(s_.get("tty"))
         away = left_by_restore(s_)
@@ -5449,8 +5548,11 @@ def collect(cache=None, status=None, session_apps=True, samples=STACK_PER_SCAN):
                            folders=lambda pids: codex_folders(
                                {pid: starts.get(pid, "") for pid in pids}, cache),
                            began=lambda pid: _started(starts.get(pid)))
+        codex_places(threads, commands, ttys, where)
     except Exception:               # a second source: its failure never fails the scan
         where = {}
+        for t in threads or []:     # and no thread is started again on it
+            t.update(tui_pid=None, opts=[], unsure=True, elsewhere=False)
     for t in threads or []:
         tty = where.get(t["thread"], "")
         t.update(tty=tty, terminal=app_of_tty.get(terms.short_tty_full(tty), "") if tty else "",
@@ -6170,7 +6272,7 @@ def session_record(row, snap, ended=False, sure=True, now_lines=None, me=None):
 
 # a Codex row's own keys for the list: its record says them in core keys
 # (pid, cwd, title) or not at all
-CODEX_LIST_ONLY = ("short", "named", "folder", "mtime", "host_pid")
+CODEX_LIST_ONLY = ("tui_pid", "opts", "unsure", "elsewhere", "short", "named", "folder", "mtime", "host_pid")
 
 
 def codex_record(row, me=None, now_lines=None):

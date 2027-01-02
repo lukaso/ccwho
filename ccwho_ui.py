@@ -3563,7 +3563,7 @@ class CcwhoUi(App):
         self.loading = True
         self.status = "reading the saves..."
         self.paint_header(self.groups())
-        self.loading_saves(engine.live_ids(self.fleet.rows))
+        self.loading_saves(engine.running_ids(self.fleet.rows, self.fleet.procs))
 
     @work(thread=True, exclusive=True, group="saves")
     def loading_saves(self, live_ids):
@@ -3803,7 +3803,7 @@ class Collector:
         except Exception as ex:                      # never kill the screen
             return Fleet([], False, "", f"could not read the fleet ({type(ex).__name__})",
                          secure=self.secure_input(), doctor=self.doctor())
-        self.release(rows, seen_at, seen_mono)
+        self.release(rows, seen_at, seen_mono, procs)
         missing = self.note_tabs(rows)
         # The scan's own answer to the cheap question, so the next cheap check
         # does not see a changed world and scan all over again.
@@ -3818,13 +3818,13 @@ class Collector:
                      doctor="\n⚠ ".join(filter(None, (self.doctor(), missing))),
                      compact=self.compact_at_limit())
 
-    def release(self, rows, seen_at, seen_mono=None):
+    def release(self, rows, seen_at, seen_mono=None, procs=None):
         """The sessions on the list let go of their launch claims (ccwho's
         release_claims): the list sees a launch that timed out and then ran
         all day, long before an `open` would. Never the reason it goes down."""
         try:
             import ccwho as runner
-            runner.release_claims(engine.live_ids(rows), seen_at, seen_mono)
+            runner.release_claims(engine.running_ids(rows, procs), seen_at, seen_mono)
         except Exception:
             pass
 

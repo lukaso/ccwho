@@ -1516,6 +1516,37 @@ class TestASessionOnAnotherAccount(UiTest):
             await self.settled(pilot)
             self.assertEqual(self.kept, [LIVE["sessionId"]])
 
+    async def test_keep_all(self):
+        busy = dict(BUSY, account_was="work", account_now="home")
+        still = dict(BUSY, sessionId=BUSY["sessionId"][:-1] + "9", title="Not moved")
+        self.collector = FakeCollector(ui.Fleet([self.row, busy, still], True, "12:00:00"))
+        self.collector.keep_account = lambda row: self.fail("one at a time")
+        for why, left in (({}, 0), ({BUSY["sessionId"]: "could not read it"}, 1)):
+            asked = []
+            self.collector.keep_accounts = lambda rows: asked.append([r["sessionId"] for r in rows]) or why
+            app = self.app(self.collector)
+            async with app.run_test(size=(160, 40)) as pilot:
+                await self.open_detail(app, pilot)
+                self.assertIn("keep all 2", self.screen_text(app))
+                box = app.query_one("#brief")
+                box.focus()
+                box.lit = self.part(app, "keepall")
+                box.action_copy()
+                await self.settled(pilot)
+                self.assertEqual(asked, [[LIVE["sessionId"], BUSY["sessionId"]]])
+                shown = self.screen_text(app)
+                self.assertEqual(sum(bool(r.get("account_was")) for r in app.fleet.rows), left)
+                self.assertIn("could not read it" if why else "2 sessions stay", shown)
+                self.assertNotIn("keep all", shown)
+            self.collector.fleet_value = ui.Fleet([dict(LIVE, account_was="work", account_now="home"),
+                                                    dict(BUSY, account_was="work", account_now="home"), still], True, "12:00:00")
+
+    async def test_one_mark_has_no_keep_all(self):                      # control
+        app = self.app(self.collector)
+        async with app.run_test(size=(160, 40)) as pilot:
+            await self.open_detail(app, pilot)
+            self.assertIsNone(self.part(app, "keepall"))
+
     async def test_one_that_could_not_be_saved_stays(self):
         self.answer = "could not save: no space"
         app = self.app(self.collector)

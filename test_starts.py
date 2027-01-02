@@ -1049,6 +1049,16 @@ class TestTheBriefSaysWhatToDo(World):
         self.assertLess(fields.index("fix"), fields.index("resume"))
         self.assertEqual(fields[2:4], ["account", "fix"])
 
+    def test_with_more_than_one_marked_all_are_kept_at_once(self):
+        # twelve marks, and a `keep` for each (the owner, 2027-01-02)
+        self.learned()
+        _, lines = self.brief(account_was="work", account_now="home", moved=12)
+        self.assertEqual(self.values(lines)["keepall"], "ccwho keep --all")
+        self.assertIn("keep all 12", "\n".join("".join(t for t, *_ in line) for line in lines))
+        for kw in (dict(moved=1), dict(), dict(moved=12, account_was="")):          # control
+            _, lines = self.brief(**dict(dict(account_was="work"), **kw))
+            self.assertNotIn("keepall", self.values(lines), kw)
+
     def test_a_background_session_is_stopped_first(self):
         self.learned()
         _, lines = self.brief(account_was="work", kind="background")
@@ -1453,13 +1463,51 @@ class TestTheKeepCommand(Commands):
         self.assertEqual(starts.load(self.d)[A]["auth"], HOME)
 
     def test_what_it_does_not_take(self):
-        for argv, want in ((("keep",), 2), (("keep", "nothing-here"), 1)):
+        for argv, want in ((("keep",), 2), (("keep", "nothing-here"), 1), (("keep", A, B), 2),
+                           (("keep", "--all", A), 2), (("keep", "--most"), 2)):
             rc, out = self.run_(*argv)
             self.assertEqual(rc, want, out)
         self.live = [row(pid=200)]
         rc, out = self.run_("keep", A)
         self.assertEqual(rc, 0)
         self.assertEqual(starts.load(self.d)[A]["auth"], WORK)
+
+    def test_all_at_once(self):
+        C = "c" * 8 + B[8:]
+        for sid in (B, C):
+            self.typed((-7000, f"workclaude --resume {sid}"))
+        self.note((B, 101, 0, WORK, "claude"), (C, 102, 0, WORK, "claude"))
+        got = self.note((A, 200, 9000, HOME, f"claude --resume {A}"), (B, 201, 9000, SIDE, f"claude --resume {B}"),
+                        (C, 102, 0, WORK, "claude"))
+        self.live = [row(pid=200, **got[200]), row(sessionId=B, pid=201, **got[201]),
+                     row(sessionId=C, pid=102, **got[102])]
+        self.assertEqual([bool(r["account_was"]) for r in self.live], [True, True, False])
+        with mock.patch.object(engine.starts, "update", wraps=engine.starts.update) as wrote:
+            rc, out = self.run_("keep", "--all")
+        self.assertEqual((rc, wrote.call_count), (0, 1), out)
+        recs = starts.load(self.d)
+        self.assertEqual([recs[s]["auth"] for s in (A, B, C)], [HOME, SIDE, WORK])
+        self.assertEqual([recs[s]["by"] == "kept" for s in (A, B, C)], [True, True, False])
+        self.assertEqual(out.count(" stays on "), 2)
+        self.live = self.live[2:]
+        rc, out = self.run_("keep", "--all")
+        self.assertEqual((rc, out), (0, "no session runs on another account than before - nothing to keep\n"))
+
+    def test_all_but_one_it_cannot_read(self):
+        self.live.append(row(sessionId=B, pid=201, account_was="work"))
+        self.auths[201] = None
+        rc, out = self.run_("keep", "--all")
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(starts.load(self.d)[A]["auth"], HOME)
+        self.assertIn(f"ccwho keep: {engine.brief.short_id(B)}: could not read", out)
+
+    def test_all_with_a_list_it_could_not_read(self):
+        # none marked, but not every session was read: that is no "nothing to keep"
+        self.live = []
+        with mock.patch.object(self.runner, "not_read_whole", return_value="one could not be read"):
+            rc, out = self.run_("keep", "--all")
+        self.assertEqual(rc, 4, out)
+        self.assertIn("one could not be read", out)
 
     def test_one_whose_account_is_not_certain(self):
         self.typed((-7000, f"workclaude --resume {B}"))

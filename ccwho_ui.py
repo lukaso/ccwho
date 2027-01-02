@@ -371,6 +371,8 @@ class Brief(Static):
         value = self.values.get(self.lit)
         if value and self.fields.get(self.lit) == "keep":
             self.app.action_keep_account()
+        elif value and self.fields.get(self.lit) == "keepall":
+            self.app.action_keep_all()
         elif value:
             self.app.action_copy_value(value)
 
@@ -2401,7 +2403,9 @@ class CcwhoUi(App):
             # labels and which are the answer. Asking for plain text and drawing
             # it all the same way made the pane a wall of white.
             text, n = Text(no_wrap=False), 0
-            for i, parts in enumerate(brief_parts(self.collector.brief(row), row)):
+            # how many are on another account than before: one answer for all
+            moved = sum(1 for r in self.fleet.rows if r.get("account_was"))
+            for i, parts in enumerate(brief_parts(self.collector.brief(row), dict(row, moved=moved))):
                 if i:
                     text.append("\n")
                 for part, style, value, field in parts:
@@ -2413,6 +2417,7 @@ class CcwhoUi(App):
                         # a refresh may have rebuilt; the part's number is what
                         # lights up, so one value in two places lights once
                         does = ("app.keep_account" if field == "keep"
+                                else "app.keep_all" if field == "keepall"
                                 else f"app.copy_value({value!r})")
                         piece.stylize(Style(meta={"@click": does,
                                                   "part": n, "value": value,
@@ -3491,12 +3496,37 @@ class CcwhoUi(App):
         if why:
             self.said(why)
             return
-        for r in self.fleet.rows:       # the next scan reads the same from disk
-            if r.get("sessionId") == sid:
-                r["account_was"] = r["account_now"] = ""
+        self.unmark({sid})
         self.said(f"{engine.brief.short_id(sid)} stays on this account")
+
+    def unmark(self, sids):
+        for r in self.fleet.rows:       # the next scan reads the same from disk
+            if r.get("sessionId") in sids:
+                r["account_was"] = r["account_now"] = ""
         self.rebuild()
         self.repaint_detail()
+
+    def action_keep_all(self):
+        """`keep all` in the detail: every mark in the list, in one write."""
+        rows = [r for r in self.fleet.rows if r.get("account_was")]
+        if rows:
+            self.keeping_all(rows)
+
+    @work(thread=True)
+    def keeping_all(self, rows):
+        sids = {r.get("sessionId") for r in rows}
+        try:
+            why = self.collector.keep_accounts(rows)
+        except Exception as ex:         # a click must never end the list
+            why = dict.fromkeys(sids, f"could not save ({type(ex).__name__})")
+        self.call_from_thread(self.all_kept, sids, why)
+
+    def all_kept(self, sids, why):
+        self.unmark(sids - set(why))
+        if why:
+            self.said(f"{len(why)} of {len(sids)} not kept: {next(iter(why.values()))}")
+        else:
+            self.said(f"{len(sids)} sessions stay on the accounts they run on")
 
     def said(self, text, row=None):
         """What happened, in the words you chose the session by.
@@ -3929,6 +3959,9 @@ class Collector:
     def keep_account(self, row):
         """The account it runs on is the right one (engine.keep_account)."""
         return engine.keep_account(row)
+
+    def keep_accounts(self, rows):
+        return engine.keep_accounts(rows)
 
     def kill_prepare(self, mode, target):
         return engine.kill_prepare(mode, target)

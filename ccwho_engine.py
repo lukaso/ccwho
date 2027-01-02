@@ -5177,19 +5177,35 @@ def note_starts(sessions, table, commands, ptable=None, cache=None, ttys=None):
 def keep_account(row):
     """The account this running session is on now is the right one: the mark
     goes. "" when that is on disk, else why it is not."""
-    sid, pid = row.get("sessionId"), row.get("pid")
-    auth = _auth_of(pid) if isinstance(pid, int) else None
-    if auth is None or not isinstance(sid, str) or not _SESSION_ID.match(sid):
-        return "could not read which account it runs on - nothing changed"
-    rec = _start_records().get(sid)
-    began = rec["start"] if rec and rec["pid"] == pid else _started((ps_table().get(pid) or ("",))[0])
-    p = {"pid": pid, "start": began or 0, "auth": auth}
+    return keep_accounts([row]).get(row.get("sessionId"), "")
+
+
+def keep_accounts(rows):
+    """keep_account for each of these, in one write: session id -> why not, for
+    those it could not do."""
+    why, now, known, table = {}, {}, _start_records(), None
+    for row in rows:
+        sid, pid = row.get("sessionId"), row.get("pid")
+        auth = _auth_of(pid) if isinstance(pid, int) else None
+        if auth is None or not isinstance(sid, str) or not _SESSION_ID.match(sid):
+            why[sid] = "could not read which account it runs on - nothing changed"
+            continue
+        rec = known.get(sid)
+        if rec and rec["pid"] == pid:
+            began = rec["start"]
+        else:
+            table = ps_table() if table is None else table
+            began = _started((table.get(pid) or ("",))[0])
+        now[sid] = {"pid": pid, "start": began or 0, "auth": auth}
+    if not now:
+        return why
     try:
         done = starts.update(starts_dir(), lambda recs: dict(recs, **{
-            sid: dict(starts.keep(recs.get(sid), p), seen=int(time.time()))}))
+            sid: dict(starts.keep(recs.get(sid), p), seen=int(time.time())) for sid, p in now.items()}))
+        said = "" if done else "could not save: another ccwho is writing - try again"
     except OSError as ex:
-        return f"could not save: {ex.strerror or type(ex).__name__}"
-    return "" if done else "could not save: another ccwho is writing - try again"
+        said = f"could not save: {ex.strerror or type(ex).__name__}"
+    return dict(why, **{sid: said for sid in now}) if said else why
 
 
 def collect(cache=None, status=None, session_apps=True, samples=STACK_PER_SCAN):
@@ -5470,7 +5486,7 @@ _LABEL = {"blocked": "NEEDS YOU", "waiting": "NEEDS YOU", "asks": "ASKED YOU",
 
 
 # The fields a brief's values are, in the order brief_parts gives them.
-BRIEF_FIELDS = ("id", "project", "title", "purpose", "account", "fix", "keep", "recap", "goal", "you_said",
+BRIEF_FIELDS = ("id", "project", "title", "purpose", "account", "fix", "keep", "keepall", "recap", "goal", "you_said",
                 "closing", "tty", "pid", "name", "cwd", "session_id", "resume")
 
 
@@ -5504,6 +5520,10 @@ def _moved_lines(row):
                                    " - its start command is not known", None, None)))
     now = said.split(", was ", 1)[0] if ", was " in said else "this account"
     out.append(line("or", (f"keep {now}", "bold", f"ccwho keep {row.get('sessionId')}", "keep")))
+    # how many the list marks (`moved`, its own count): the same answer for each
+    # of twelve was twelve times the same click
+    if isinstance(row.get("moved"), int) and row["moved"] > 1:
+        out.append(line("", (f"keep all {row['moved']} where they are", "bold", "ccwho keep --all", "keepall")))
     return out
 
 

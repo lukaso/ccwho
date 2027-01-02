@@ -795,7 +795,7 @@ ccwho restore --list       # every saved manifest and what it holds
 ccwho restore --windows    # open Rex's windows again, each with its tab
 ccwho restore --from PATH  # an older manifest
 ccwho open <session>       # focus that session, or reopen it if its window is gone
-ccwho keep <session>       # the account it runs on now is the right one
+ccwho keep <session>       # the account it runs on now is the right one (--all: for every mark)
 ```
 
 ```
@@ -842,7 +842,9 @@ word does, and never prints or keeps what it sets.
 - **On another account than before.** A session that something else resumed on the wrong
   account says so in the list, in amber: `home, was work`. Its detail (→) gives the line
   that puts it back, and `keep`: a click, or `ccwho keep <session>`, when the move was
-  yours. Resume it with another word yourself, and ccwho takes that as your choice.
+  yours. You moved several? `keep all` beside it, or `ccwho keep --all`, takes every
+  mark away at once. Resume it with another word yourself, and ccwho takes that as your
+  choice. A mark stays until one of these: it does not go with time.
 
 With one login and no token, nothing is held or marked. ccwho tells accounts apart by
 token and by config dir, not by API key. A token you made new counts as another account:
@@ -982,7 +984,7 @@ ccwho open <session>    # go to it: its window, a window for a background one, o
 ccwho save              # record the live fleet (before a reboot)
 ccwho restore [--open]  # list it back, or reopen the windows
 ccwho restore --check   # would it restore? before a reboot
-ccwho keep <session>    # it runs on another account than before, and that is right
+ccwho keep <session> | --all  # it runs on another account than before, and that is right
 ccwho usage [name <id> <label>]  # usage per account, Codex too
 ccwho kill <pid>|:<port>|<session> [--pid]  # a process tree, a port's holder, or what a session started - lists, then asks
 ccwho clean [--mine]    # kill what ended sessions left behind - lists, then asks

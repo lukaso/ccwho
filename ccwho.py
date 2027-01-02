@@ -5137,17 +5137,19 @@ def restore(argv):
     return 0
 
 
-KEEP_USAGE = ("usage: ccwho keep <session>   the account it runs on now is the right one:"
-              " its `was ...` mark goes")
+KEEP_USAGE = ("usage: ccwho keep <session> | --all   the account it runs on now is the right one:"
+              " its `was ...` mark goes (--all: every mark)")
 
 
 def keep(argv):
     """A session you moved to another account yourself: stop marking it."""
-    if not argv:
+    if len(argv) != 1:
         print(KEEP_USAGE, file=sys.stderr)
         return 2
     status = {}
     rows, _ = scan(cache={}, status=status, session_apps=False, samples=0)
+    if argv == ["--all"]:
+        return _keep_all([r for r in rows if r.get("account_was")], not_read_whole(status))
     row, rc = _named_one("keep", argv[0], rows)
     if rc:
         return rc
@@ -5167,11 +5169,32 @@ def keep(argv):
     if why:
         print(f"ccwho keep: {why}", file=sys.stderr)
         return 1
-    print(f"{who} stays on {row.get('account_now') or 'the account it runs on'}"
+    _say_kept(row)
+    return 0
+
+
+def _say_kept(row):
+    print(f"{engine.brief.short_id(row.get('sessionId', ''))} stays on"
+          f" {row.get('account_now') or 'the account it runs on'}"
           + (f" (was {row['account_was']})" if row.get("account_was") else ""))
     if note := engine.held_note(row):
         print(f"a restore holds it: {note}")
-    return 0
+
+
+def _keep_all(marked, hole):
+    """Every session the list marks, each where it is. `hole`: the scan did not
+    read them all, in words - then there may be more."""
+    why = engine.keep_accounts(marked)
+    for row in marked:
+        if row.get("sessionId") not in why:
+            _say_kept(row)
+    for sid, said in why.items():
+        print(f"ccwho keep: {engine.brief.short_id(sid)}: {said}", file=sys.stderr)
+    if hole:
+        print(f"ccwho keep: {hole}, so there may be more; rerun", file=sys.stderr)
+    elif not marked:
+        print("no session runs on another account than before - nothing to keep")
+    return 1 if why else 4 if hole else 0
 
 
 # What each command takes, in one place, so every command keeps the same rules
@@ -5198,7 +5221,7 @@ COMMAND_TAKES = {
     "usage": (("--json",), (), None,
               "usage: ccwho usage [--json]          subscription usage, per account\n"
               "       ccwho usage name <id> <label>  a display name for an account"),
-    "keep": ((), (), 1, KEEP_USAGE),
+    "keep": (("--all",), (), 1, KEEP_USAGE),
     "purpose": ((), ("--session",), None, PURPOSE_USAGE),
     "now": ((), (), None, NOW_USAGE),
     # gone (D10): it takes what its usage names, and says where it went
@@ -5401,7 +5424,7 @@ def main(argv=None):
         print("       ccwho setup [--yes] [--hotkey KEY] [--no-hotkey] [--no-list]  install what ccwho needs, once")
         print("       ccwho setup --no-usage | --usage           turn usage info off / back on")
         print("       ccwho setup --no-history | --history       do not read the shell history / read it again")
-        print("       ccwho keep <session>                       the account it runs on now is the right one")
+        print("       ccwho keep <session> | --all               the account it runs on now is the right one")
         print("       ccwho open <session>                       go to it: its window (iTerm2, Terminal.app),")
         print("                                                  a window for a background one, or reopen")
         print("                                                  an ended one. <session>: its id, name, tty,")
